@@ -20,6 +20,7 @@ func fakeDeps(t *testing.T, bins map[string]string, execFn func(*exec.Cmd) int) 
 			return 1
 		}
 	}
+	logDir := t.TempDir()
 	return deps{
 		lookPath: func(name string) (string, error) {
 			if p, ok := bins[name]; ok {
@@ -29,6 +30,7 @@ func fakeDeps(t *testing.T, bins map[string]string, execFn func(*exec.Cmd) int) 
 		},
 		execCmd:  execFn,
 		hasShell: func() bool { return true },
+		logDir:   func() (string, error) { return logDir, nil },
 	}
 }
 

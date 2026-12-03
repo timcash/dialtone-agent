@@ -11,12 +11,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const (
 	version         = "0.1.0"
 	missingShellErr = "dialtone-agent requires the shell plugin. Install it with: dialtone install shell"
 	usage           = `usage: dialtone-agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
+       dialtone-agent logs
+       dialtone-agent logs last
+       dialtone-agent logs <run-id>
        dialtone-agent help
        dialtone-agent version
 `
@@ -36,12 +40,22 @@ type deps struct {
 	lookPath func(string) (string, error)
 	execCmd  func(*exec.Cmd) int
 	hasShell func() bool
+	logDir   func() (string, error)
+	now      func() time.Time
+	newRunID func() (string, error)
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runWith(args, stdout, stderr, deps{resolveBinary, defaultExec, shellPluginInstalled})
+	return runWith(args, stdout, stderr, deps{
+		lookPath: resolveBinary,
+		execCmd:  defaultExec,
+		hasShell: shellPluginInstalled,
+		logDir:   defaultLogDir,
+		now:      time.Now,
+		newRunID: randomRunID,
+	})
 }
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
@@ -53,6 +67,8 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	case "version":
 		fmt.Fprintln(stdout, "dialtone-agent "+version)
 		return 0
+	case "logs":
+		return runLogs(args[1:], stdout, stderr, d)
 	case "agy", "claude", "codex", "grok":
 		return runAgent(args[0], args[1:], stdout, stderr, d)
 	default:
@@ -98,7 +114,8 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		argv = append(argv, "--model", *model)
 	}
 	argv = append(append(argv, spec.post...), *prompt)
-	if keys := parseKeys(*keysFlag); len(keys) > 0 {
+	keys := parseKeys(*keysFlag)
+	if len(keys) > 0 {
 		authPath, err := d.lookPath("auth")
 		if err != nil {
 			fmt.Fprintf(stderr, "dialtone-agent: auth not found: %v\n", err)
@@ -116,9 +133,31 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		_ = enc.Encode(argv)
 		return 0
 	}
+
+	loggedWorkdir := *workdir
+	if loggedWorkdir == "" {
+		if wd, err := os.Getwd(); err == nil && wd != "" {
+			loggedWorkdir = wd
+		}
+	}
+	rl, logErr := openRunLog(d, cli, *model, keys, loggedWorkdir, *prompt, d.nowTime().UTC())
+	if logErr != nil {
+		fmt.Fprintf(stderr, "dialtone-agent: log error: %v\n", logErr)
+	}
+
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = *workdir, strings.NewReader(""), stdout, stderr
-	return d.execCmd(cmd)
+	cmd.Dir, cmd.Stdin = *workdir, strings.NewReader("")
+	if rl != nil {
+		cmd.Stdout = io.MultiWriter(stdout, rl)
+		cmd.Stderr = io.MultiWriter(stderr, rl)
+	} else {
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+	}
+	code := d.execCmd(cmd)
+	if rl != nil {
+		_ = rl.finish(d.nowTime().UTC(), code)
+	}
+	return code
 }
 
 func parseKeys(raw string) (out []string) {
