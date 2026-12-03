@@ -1,0 +1,6 @@
+.env*
+*.pem
+*.p8
+auth.json
+bin/
+logs/
