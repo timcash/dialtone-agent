@@ -34,7 +34,7 @@ After installation as plugin `agent`, invoke commands as `dialtone agent ...`.
 
 ## Key Handling
 
-For each requested service name, `dialtone-agent` wraps the target command with `auth exec <service> --` in order (for example, `auth exec openai -- auth exec grok -- <cli ...>`).
+For each requested service name, `dialtone agent` wraps the target command with `auth exec <service> --` in order (for example, `auth exec openai -- auth exec grok -- <cli ...>`).
 
 Keys on a command line can appear in process lists and shell history, which is why this plugin only passes service names and lets `auth exec` inject values through the child env.
 
@@ -118,24 +118,24 @@ Each log records: run id, start time, end time, cli, model or `(none)`, key serv
 ### Reading Logs
 
 ```text
-dialtone-agent logs
-dialtone-agent logs last
-dialtone-agent logs <run-id>
+dialtone agent logs
+dialtone agent logs last
+dialtone agent logs <run-id>
 ```
 
-- `dialtone-agent logs` lists saved runs, newest first.
-- `dialtone-agent logs last` prints the most recent run log.
-- `dialtone-agent logs <run-id>` prints the log for a specific run id.
+- `dialtone agent logs` lists saved runs, newest first.
+- `dialtone agent logs last` prints the most recent run log.
+- `dialtone agent logs <run-id>` prints the log for a specific run id.
 
 An unknown `<run-id>` or an empty log directory exits `2`.
 
-Sample `dialtone-agent logs` output:
+Sample `dialtone agent logs` output:
 
 ```text
 2026-01-02T03:04:05Z  abcdef12  agy  exit=0  $HOME/.dialtone-agent/logs/20260102T030405Z-agy-abcdef12.log
 ```
 
-Sample `dialtone-agent logs last` output:
+Sample `dialtone agent logs last` output:
 
 ```text
 run_id: abcdef12
