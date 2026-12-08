@@ -514,7 +514,7 @@ func TestHelpIncludesLogsCommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}
-	for _, want := range []string{"dialtone-agent logs", "dialtone-agent logs last", "dialtone-agent logs <run-id>"} {
+	for _, want := range []string{"dialtone agent logs", "dialtone agent logs last", "dialtone agent logs <run-id>"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("help missing %q:\n%s", want, stdout.String())
 		}

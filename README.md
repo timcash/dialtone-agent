@@ -7,15 +7,17 @@ The plugin never reads API keys or credential values. Instead, it passes key ser
 ## Usage
 
 ```text
-usage: dialtone-agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
-       dialtone-agent logs
-       dialtone-agent logs last
-       dialtone-agent logs <run-id>
-       dialtone-agent help
-       dialtone-agent version
+usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
+       dialtone agent logs
+       dialtone agent logs last
+       dialtone agent logs <run-id>
+       dialtone agent test [--json] [--offline]
+       dialtone agent doctor [--json]
+       dialtone agent help
+       dialtone agent version
 ```
 
-After installation, invoke commands as `dialtone dialtone-agent ...` or directly as the standalone binary `dialtone-agent`.
+After installation as plugin `agent`, invoke commands as `dialtone agent ...`.
 
 ### Per-CLI Defaults
 
@@ -59,24 +61,24 @@ go build -trimpath -ldflags "-s -w" -o bin/dialtone-agent .
 1. Allow the plugin on the channel from an admin node (signs the next sequence):
 
 ```bash
-dialtone channel manifest allow dialtone-agent
+dialtone channel manifest allow agent
 ```
 
-Until `dialtone-agent` is allowed on the channel manifest, install is refused.
+Until `agent` is allowed on the channel manifest, install is refused.
 
 2. Install the plugin from the local binary:
 
 ```bash
-dialtone install dialtone-agent --file <path-to-binary>
+dialtone plugin install agent --file <path-to-binary>
 ```
 
-3. Ensure the Dialtone `shell` plugin is installed. `dialtone.plugin.v1` has no dependency field, so `dialtone install` does not pull `shell` automatically. On a real launch, if `shell` is missing, the binary exits `2` with:
+3. Ensure the Dialtone `shell` plugin is installed. `dialtone.plugin.v1` has no dependency field, so `dialtone plugin install` does not pull `shell` automatically. On a real launch, if `shell` is missing, the binary exits `2` with:
 
 ```text
-dialtone-agent requires the shell plugin. Install it with: dialtone install shell
+dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell
 ```
 
-4. After install, invoke as `dialtone dialtone-agent ...` or directly as `dialtone-agent`.
+4. Verify locally with `dialtone agent test --json` and `dialtone agent doctor --json`.
 
 ## Remote Use
 
@@ -85,13 +87,13 @@ Run a single turn on a remote node using `dialtone exec`.
 PowerShell:
 
 ```powershell
-dialtone exec --node <node> --shell powershell --timeout 240s -- "dialtone dialtone-agent agy --prompt ""reply with the word ok"" --workdir <folder>"
+dialtone exec --node <node> --shell powershell --timeout 240s -- "dialtone agent agy --prompt ""reply with the word ok"" --workdir <folder>"
 ```
 
 Bash:
 
 ```bash
-dialtone exec --node <node> --timeout 240s -- 'dialtone dialtone-agent agy --prompt "reply with the word ok" --workdir <folder>'
+dialtone exec --node <node> --timeout 240s -- 'dialtone agent agy --prompt "reply with the word ok" --workdir <folder>'
 ```
 
 ## Logging

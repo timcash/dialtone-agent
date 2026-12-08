@@ -174,7 +174,7 @@ func TestHelpAndVersion(t *testing.T) {
 		if code := runWith(args, &stdout, &stderr, fakeDeps(t, defaultFakeBins(), nil)); code != 0 {
 			t.Fatalf("%v: code = %d, want 0", args, code)
 		}
-		if !strings.Contains(stdout.String(), "usage: dialtone-agent") {
+		if !strings.Contains(stdout.String(), "usage: dialtone agent") {
 			t.Fatalf("%v: missing usage in %q", args, stdout.String())
 		}
 	}
@@ -182,8 +182,8 @@ func TestHelpAndVersion(t *testing.T) {
 	if code := runWith([]string{"version"}, &stdout, &stderr, fakeDeps(t, defaultFakeBins(), nil)); code != 0 {
 		t.Fatalf("version code = %d, want 0", code)
 	}
-	if stdout.String() != "dialtone-agent 0.1.0\n" {
-		t.Fatalf("version = %q, want %q", stdout.String(), "dialtone-agent 0.1.0\n")
+	if stdout.String() != "dialtone agent 0.2.0\n" {
+		t.Fatalf("version = %q, want %q", stdout.String(), "dialtone agent 0.2.0\n")
 	}
 }
 
@@ -296,7 +296,7 @@ func TestEnvHelpers(t *testing.T) {
 }
 
 func TestMissingShellBlocksRealLaunch(t *testing.T) {
-	const wantErr = "dialtone-agent requires the shell plugin. Install it with: dialtone install shell\n"
+	const wantErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell\n"
 	for _, cli := range []string{"agy", "claude", "codex", "grok"} {
 		t.Run(cli, func(t *testing.T) {
 			d := fakeDeps(t, defaultFakeBins(), nil)
@@ -329,7 +329,7 @@ func TestMissingShellAllowsHelpVersionDryRun(t *testing.T) {
 		if code := runWith(args, &stdout, &stderr, newDeps(t)); code != 0 {
 			t.Fatalf("%v: code = %d, want 0 (stderr=%q)", args, code, stderr.String())
 		}
-		if !strings.Contains(stdout.String(), "usage: dialtone-agent") {
+		if !strings.Contains(stdout.String(), "usage: dialtone agent") {
 			t.Fatalf("%v: missing usage in %q", args, stdout.String())
 		}
 		if stderr.Len() != 0 {
@@ -341,7 +341,7 @@ func TestMissingShellAllowsHelpVersionDryRun(t *testing.T) {
 	if code := runWith([]string{"version"}, &stdout, &stderr, newDeps(t)); code != 0 {
 		t.Fatalf("version: code = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if stdout.String() != "dialtone-agent 0.1.0\n" || stderr.Len() != 0 {
+	if stdout.String() != "dialtone agent 0.2.0\n" || stderr.Len() != 0 {
 		t.Fatalf("version: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 

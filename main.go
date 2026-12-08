@@ -15,14 +15,16 @@ import (
 )
 
 const (
-	version         = "0.1.0"
-	missingShellErr = "dialtone-agent requires the shell plugin. Install it with: dialtone install shell"
-	usage           = `usage: dialtone-agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
-       dialtone-agent logs
-       dialtone-agent logs last
-       dialtone-agent logs <run-id>
-       dialtone-agent help
-       dialtone-agent version
+	version         = "0.2.0"
+	missingShellErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell"
+	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
+       dialtone agent logs
+       dialtone agent logs last
+       dialtone agent logs <run-id>
+       dialtone agent test [--json] [--offline]
+       dialtone agent doctor [--json]
+       dialtone agent help
+       dialtone agent version
 `
 )
 
@@ -65,14 +67,18 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	switch args[0] {
 	case "version":
-		fmt.Fprintln(stdout, "dialtone-agent "+version)
+		fmt.Fprintln(stdout, "dialtone agent "+version)
 		return 0
 	case "logs":
 		return runLogs(args[1:], stdout, stderr, d)
+	case "test":
+		return runSelfTest(args[1:], stdout, stderr, d)
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr, d)
 	case "agy", "claude", "codex", "grok":
 		return runAgent(args[0], args[1:], stdout, stderr, d)
 	default:
-		fmt.Fprintf(stderr, "dialtone-agent: unknown cli %q\n", args[0])
+		fmt.Fprintf(stderr, "dialtone agent: unknown cli %q\n", args[0])
 		return 2
 	}
 }
