@@ -2,7 +2,7 @@
 
 `dialtone-agent` is a Dialtone plugin (`github.com/timcash/dialtone-agent`) that launches `agy`, `codex`, `claude`, or `grok` on a node for one non-interactive full-access turn.
 
-The plugin never reads API keys or credential values. Instead, it passes key service names to the `timcash/auth` CLI via `auth exec <service> --`, nesting invocations in order when multiple services are listed. The Go module targets Go 1.24, uses the Go standard library only, and does not depend on `timcash/agent`.
+The plugin never reads API keys or credential values. Instead, it passes key service names to the `timcash/auth` CLI via `auth exec <service> --`, nesting invocations in order when multiple services are listed. The Go module targets Go 1.24, uses the Go standard library only, and follows the `dialtone-template` Go CLI contract (`cli.go` + `cli_test.go`).
 
 ## Usage
 
@@ -11,10 +11,24 @@ usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2]
        dialtone agent logs
        dialtone agent logs last
        dialtone agent logs <run-id>
-       dialtone agent test [--json] [--offline]
-       dialtone agent doctor [--json]
-       dialtone agent help
+       dialtone agent test [--json] [--offline] [--runs N] [--api <url>]
+       dialtone agent doctor [--json] [--api <url>]
+       dialtone agent status [--json]
+       dialtone agent auth <status|help> [--json]
        dialtone agent version
+       dialtone agent help
+
+Repo dev and packaging commands (run inside repo via ./agent.sh):
+  install                  Download Go module dependencies
+  lint                     Run gofmt check and go vet
+  format                   Format Go sources in place
+  build [--all] [--out <dir>]
+                           Compile CGO_ENABLED=0 binaries + .sha256 checksums into dist/
+  deploy --local           Build host binary and run dialtone plugin install agent --file
+  share                    Run dialtone plugin share agent
+  test [--repo] [--list] [--filter <re>]
+                           Run Mode A Go tests (records logs/<id>.{json,log})
+  clean                    Remove dist/ build artifacts (retains logs/)
 ```
 
 After installation as plugin `agent`, invoke commands as `dialtone agent ...`.
@@ -40,45 +54,63 @@ Keys on a command line can appear in process lists and shell history, which is w
 
 ## Install and Prerequisites
 
-### Build
+### Release Installers (`install.sh` / `install.ps1`)
+
+Linux / macOS (`install.sh`):
+
+```sh
+sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-agent/main/install.sh) && eval "$s"'
+```
+
+Windows PowerShell (`install.ps1`):
+
+```powershell
+$s = curl.exe -fsSL https://raw.githubusercontent.com/timcash/dialtone-agent/main/install.ps1 | Out-String; if ($LASTEXITCODE) { throw 'install.ps1 download failed' }; iex $s
+```
+
+### Build and Hot-Install on Dialtone
 
 Requires Go 1.24+ (`GOTOOLCHAIN=local` is fine):
 
-Windows:
+1. Build binaries (or `./agent.sh build --all` for all 4 platforms) into `dist/`:
 
-```powershell
-go build -trimpath -ldflags "-s -w" -o bin/dialtone-agent.exe .
+```sh
+./agent.sh build
 ```
 
-macOS/Linux:
+2. Allow the plugin on the channel from an admin node (signs the next sequence):
 
-```bash
-go build -trimpath -ldflags "-s -w" -o bin/dialtone-agent .
-```
-
-### Allow and Install on Dialtone
-
-1. Allow the plugin on the channel from an admin node (signs the next sequence):
-
-```bash
+```sh
 dialtone channel manifest allow agent
 ```
 
 Until `agent` is allowed on the channel manifest, install is refused.
 
-2. Install the plugin from the local binary:
+3. Install the plugin locally:
 
-```bash
+```sh
+./agent.sh deploy --local
+```
+
+Or install directly from a built binary:
+
+```sh
 dialtone plugin install agent --file <path-to-binary>
 ```
 
-3. Ensure the Dialtone `shell` plugin is installed. `dialtone.plugin.v1` has no dependency field, so `dialtone plugin install` does not pull `shell` automatically. On a real launch, if `shell` is missing, the binary exits `2` with:
+4. Ensure the Dialtone `shell` plugin is installed. `dialtone.plugin.v1` has no dependency field, so `dialtone plugin install` does not pull `shell` automatically. On a real launch, if `shell` is missing, the binary exits `2` with:
 
 ```text
 dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell
 ```
 
-4. Verify locally with `dialtone agent test --json` and `dialtone agent doctor --json`.
+5. Verify locally with Mode B self-test and doctor:
+
+```sh
+dialtone agent test --json
+dialtone agent test --json --runs 5
+dialtone agent doctor --json
+```
 
 ## Remote Use
 
@@ -157,7 +189,10 @@ exit_code: 0
 
 `GOTOOLCHAIN=local` is recommended when running local checks:
 
-```bash
+```sh
+./agent.sh lint
+./agent.sh test
+dialtone agent test --json --offline
 GOTOOLCHAIN=local gofmt -l .
 GOTOOLCHAIN=local go vet ./...
 GOTOOLCHAIN=local go test ./... -count=1

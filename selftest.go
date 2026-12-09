@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -19,23 +20,30 @@ import (
 const pluginTestSchema = "dialtone.plugin.test.v1"
 
 type pluginTestReport struct {
-	Schema     string            `json:"schema"`
-	Plugin     string            `json:"plugin"`
-	Version    string            `json:"version"`
-	Digest     string            `json:"digest,omitempty"`
-	Node       string            `json:"node,omitempty"`
-	OS         string            `json:"os"`
-	Arch       string            `json:"arch"`
-	OK         bool              `json:"ok"`
-	DurationMS int64             `json:"duration_ms"`
-	Summary    pluginTestSummary `json:"summary"`
-	Checks     []pluginTestCheck `json:"checks"`
+	Schema     string             `json:"schema"`
+	Plugin     string             `json:"plugin"`
+	Version    string             `json:"version"`
+	Digest     string             `json:"digest,omitempty"`
+	Node       string             `json:"node,omitempty"`
+	OS         string             `json:"os"`
+	Arch       string             `json:"arch"`
+	OK         bool               `json:"ok"`
+	DurationMS int64              `json:"duration_ms"`
+	Summary    pluginTestSummary  `json:"summary"`
+	Metrics    *pluginTestMetrics `json:"metrics,omitempty"`
+	Checks     []pluginTestCheck  `json:"checks"`
 }
 
 type pluginTestSummary struct {
 	Pass int `json:"pass"`
 	Fail int `json:"fail"`
 	Skip int `json:"skip"`
+}
+
+type pluginTestMetrics struct {
+	P50MS float64 `json:"p50_ms,omitempty"`
+	P95MS float64 `json:"p95_ms,omitempty"`
+	Runs  int     `json:"runs,omitempty"`
 }
 
 type pluginTestCheck struct {
@@ -69,10 +77,11 @@ func leakedSecretEnvVars(environ []string) []string {
 			leaked = append(leaked, k)
 		}
 	}
+	sort.Strings(leaked)
 	return leaked
 }
 
-func checkDaemonPluginVerified(apiURL, pluginName string) (bool, string, string, error) {
+func checkDaemonPluginVerified(apiURL, name string) (bool, string, string, error) {
 	base := strings.TrimSpace(apiURL)
 	if base == "" {
 		base = "http://127.0.0.1:8788"
@@ -89,8 +98,11 @@ func checkDaemonPluginVerified(apiURL, pluginName string) (bool, string, string,
 	}
 	var payload struct {
 		Plugins []struct {
-			Verified bool `json:"verified"`
-			Manifest struct {
+			Name       string `json:"name"`
+			Verified   bool   `json:"verified"`
+			BlobDigest string `json:"blob_digest"`
+			Digest     string `json:"digest"`
+			Manifest   struct {
 				Name       string `json:"name"`
 				BlobDigest string `json:"blob_digest"`
 			} `json:"manifest"`
@@ -100,14 +112,25 @@ func checkDaemonPluginVerified(apiURL, pluginName string) (bool, string, string,
 		return false, "", "", fmt.Errorf("decode /api/plugins: %w", err)
 	}
 	for _, p := range payload.Plugins {
-		if p.Manifest.Name == pluginName {
-			if p.Verified {
-				return true, p.Manifest.BlobDigest, fmt.Sprintf("verified=true digest=%s", p.Manifest.BlobDigest), nil
+		pName := p.Name
+		if pName == "" {
+			pName = p.Manifest.Name
+		}
+		if pName == name {
+			dig := p.BlobDigest
+			if dig == "" {
+				dig = p.Manifest.BlobDigest
 			}
-			return false, p.Manifest.BlobDigest, "", fmt.Errorf("plugin %q is installed but verified=false", pluginName)
+			if dig == "" {
+				dig = p.Digest
+			}
+			if p.Verified {
+				return true, dig, fmt.Sprintf("verified=true digest=%s", dig), nil
+			}
+			return false, dig, "", fmt.Errorf("plugin %q is installed but verified=false", name)
 		}
 	}
-	return false, "", "", fmt.Errorf("plugin %q not listed in %s/api/plugins", pluginName, base)
+	return false, "", "", fmt.Errorf("plugin %q not listed in %s/api/plugins", name, base)
 }
 
 func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
@@ -116,6 +139,8 @@ func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
 	fs.Usage = func() {}
 	asJSON := fs.Bool("json", false, "")
 	offline := fs.Bool("offline", false, "")
+	_ = fs.Bool("self", false, "")
+	runs := fs.Int("runs", 1, "")
 	apiURL := fs.String("api", strings.TrimSpace(os.Getenv("DIALTONE_API")), "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -128,6 +153,10 @@ func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintln(stderr, "dialtone agent test: unexpected arguments")
 		return 2
 	}
+	if *runs < 1 || *runs > 100 {
+		fmt.Fprintf(stderr, "dialtone agent test: invalid --runs value %d (must be 1..100)\n", *runs)
+		return 2
+	}
 
 	started := time.Now()
 	node := strings.TrimSpace(os.Getenv("DIALTONE_NODE"))
@@ -136,8 +165,8 @@ func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	report := pluginTestReport{
 		Schema:  pluginTestSchema,
-		Plugin:  "agent",
-		Version: version,
+		Plugin:  pluginName,
+		Version: pluginVersion,
 		Node:    node,
 		OS:      runtime.GOOS,
 		Arch:    runtime.GOARCH,
@@ -181,7 +210,7 @@ func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
 			Detail:     "skipped (--offline)",
 		})
 	} else {
-		ok, dig, detail, err := checkDaemonPluginVerified(*apiURL, "agent")
+		ok, dig, detail, err := checkDaemonPluginVerified(*apiURL, pluginName)
 		if err != nil || !ok {
 			preconditionFails++
 			errMsg := ""
@@ -230,24 +259,41 @@ func runSelfTest(args []string, stdout, stderr io.Writer, d deps) int {
 		})
 	}
 
-	// 04: Hermetic dry-run argv & key-wrapping fixture
+	// 04: Hermetic dry-run argv & key-wrapping fixture (run N times for timing metrics)
 	t3 := time.Now()
-	if err := runHermeticDryRunFixture(); err != nil {
+	samplesMS := make([]float64, 0, *runs)
+	var fixtureErr error
+	for i := 0; i < *runs; i++ {
+		iterStart := time.Now()
+		err := runHermeticDryRunFixture()
+		samplesMS = append(samplesMS, float64(time.Since(iterStart).Microseconds())/1000.0)
+		if err != nil {
+			fixtureErr = err
+			break
+		}
+	}
+	if fixtureErr != nil {
 		report.Checks = append(report.Checks, pluginTestCheck{
 			ID:         "04-domain-dry-run",
 			Name:       "Dry-run argv and key wrapping",
 			Status:     "fail",
 			DurationMS: time.Since(t3).Milliseconds(),
 			Detail:     "dry-run argv fixture failed",
-			Error:      err.Error(),
+			Error:      fixtureErr.Error(),
 		})
 	} else {
+		p50, p95 := percentiles(samplesMS)
+		report.Metrics = &pluginTestMetrics{
+			P50MS: p50,
+			P95MS: p95,
+			Runs:  len(samplesMS),
+		}
 		report.Checks = append(report.Checks, pluginTestCheck{
 			ID:         "04-domain-dry-run",
 			Name:       "Dry-run argv and key wrapping",
 			Status:     "pass",
 			DurationMS: time.Since(t3).Milliseconds(),
-			Detail:     "agy/claude/codex/grok dry-run argv and --keys nesting verified",
+			Detail:     fmt.Sprintf("agy/claude/codex/grok dry-run argv and --keys nesting verified (%d run(s))", len(samplesMS)),
 		})
 	}
 
@@ -342,83 +388,17 @@ func runHermeticDryRunFixture() error {
 	return nil
 }
 
-func runDoctor(args []string, stdout, stderr io.Writer, d deps) int {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {}
-	asJSON := fs.Bool("json", false, "")
-	apiURL := fs.String("api", strings.TrimSpace(os.Getenv("DIALTONE_API")), "")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
-			return 0
-		}
-		return 2
+func percentiles(samples []float64) (float64, float64) {
+	if len(samples) == 0 {
+		return 0, 0
 	}
-	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "dialtone agent doctor: unexpected arguments")
-		return 2
-	}
-	base := *apiURL
-	if base == "" {
-		base = "http://127.0.0.1:8788"
-	}
-	verified, digest, _, daemonErr := checkDaemonPluginVerified(base, "agent")
-	shellOK := d.hasShell != nil && d.hasShell()
-	leaked := leakedSecretEnvVars(os.Environ())
+	cp := append([]float64(nil), samples...)
+	sort.Float64s(cp)
+	p50 := cp[(len(cp)-1)*50/100]
+	p95 := cp[(len(cp)-1)*95/100]
+	return round3(p50), round3(p95)
+}
 
-	tools := map[string]string{}
-	for _, bin := range []string{"agy", "claude", "codex", "grok", "auth"} {
-		if p, err := d.lookPath(bin); err == nil {
-			tools[bin] = p
-		}
-	}
-
-	report := map[string]any{
-		"plugin":             "agent",
-		"version":            version,
-		"os":                 runtime.GOOS,
-		"arch":               runtime.GOARCH,
-		"api_url":            base,
-		"plugin_verified":    verified,
-		"plugin_digest":      digest,
-		"shell_installed":    shellOK,
-		"leaked_secret_vars": leaked,
-		"available_clis":     tools,
-		"ok":                 verified && shellOK && len(leaked) == 0,
-	}
-	if daemonErr != nil {
-		report["daemon_error"] = daemonErr.Error()
-	}
-
-	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(report)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "plugin:         agent %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-		_, _ = fmt.Fprintf(stdout, "daemon:         %s (verified=%v)\n", base, verified)
-		if digest != "" {
-			_, _ = fmt.Fprintf(stdout, "digest:         %s\n", digest)
-		}
-		if daemonErr != nil {
-			_, _ = fmt.Fprintf(stderr, "daemon_error:   %v\n", daemonErr)
-		}
-		_, _ = fmt.Fprintf(stdout, "shell_plugin:   %v\n", shellOK)
-		_, _ = fmt.Fprintf(stdout, "secret_leaks:   %d\n", len(leaked))
-		foundNames := make([]string, 0, len(tools))
-		for _, k := range []string{"agy", "claude", "codex", "grok", "auth"} {
-			if _, ok := tools[k]; ok {
-				foundNames = append(foundNames, k)
-			}
-		}
-		_, _ = fmt.Fprintf(stdout, "available_clis: %s\n", strings.Join(foundNames, ", "))
-	}
-	if len(leaked) > 0 {
-		return 1
-	}
-	if !verified || !shellOK {
-		return 3
-	}
-	return 0
+func round3(v float64) float64 {
+	return float64(int64(v*1000+0.5)) / 1000.0
 }

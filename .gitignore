@@ -3,4 +3,6 @@
 *.p8
 auth.json
 bin/
+dist/
 logs/
+*.exe
