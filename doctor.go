@@ -95,44 +95,57 @@ func runDoctor(args []string, stdout, stderr io.Writer, d deps) int {
 	return 0
 }
 
-func runStatus(args []string, stdout, stderr io.Writer) int {
+func runStatus(args []string, stdout, stderr io.Writer, d deps) int {
 	wantJSON := false
 	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "help" {
+			_, _ = fmt.Fprint(stdout, usage)
+			return 0
+		}
+		if a == "--all" || a == "--node" || strings.HasPrefix(a, "--node=") || a == "--full" {
+			return runPS(args, stdout, stderr, d)
+		}
+		if !strings.HasPrefix(a, "-") {
+			return runInspect(args, stdout, stderr, d)
+		}
 		switch a {
 		case "--json":
 			wantJSON = true
-		case "-h", "--help", "help":
-			_, _ = fmt.Fprint(stdout, usage)
-			return 0
 		default:
 			_, _ = fmt.Fprintf(stderr, "unknown status flag %q\n", a)
 			return 2
 		}
 	}
-	node := os.Getenv("DIALTONE_NODE")
-	if node == "" {
-		node, _ = os.Hostname()
+	node := localNodeName()
+	running, _ := listTaskRecords(d, false)
+	if running == nil {
+		running = []TaskRecord{}
 	}
 	info := map[string]any{
-		"plugin":     pluginName,
-		"version":    pluginVersion,
-		"runtime":    pluginRuntime,
-		"node":       node,
-		"os":         runtime.GOOS,
-		"arch":       runtime.GOARCH,
-		"channel_id": os.Getenv("DIALTONE_CHANNEL_ID"),
-		"plugin_dir": os.Getenv("DIALTONE_PLUGIN_DIR"),
-		"data_dir":   os.Getenv("DIALTONE_CHANNEL_DATA_DIR"),
+		"plugin":        pluginName,
+		"version":       pluginVersion,
+		"runtime":       pluginRuntime,
+		"node":          node,
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
+		"channel_id":    os.Getenv("DIALTONE_CHANNEL_ID"),
+		"plugin_dir":    os.Getenv("DIALTONE_PLUGIN_DIR"),
+		"data_dir":      os.Getenv("DIALTONE_CHANNEL_DATA_DIR"),
+		"running_count": len(running),
+		"running_tasks": running,
 	}
 	if wantJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(info)
 	} else {
-		_, _ = fmt.Fprintf(stdout, "plugin:  %s %s (%s)\nnode:    %s (%s/%s)\n",
-			pluginName, pluginVersion, pluginRuntime, node, runtime.GOOS, runtime.GOARCH)
+		_, _ = fmt.Fprintf(stdout, "plugin:  %s %s (%s)\nnode:    %s (%s/%s)\nrunning: %d task(s)\n",
+			pluginName, pluginVersion, pluginRuntime, node, runtime.GOOS, runtime.GOARCH, len(running))
 		if cid := os.Getenv("DIALTONE_CHANNEL_ID"); cid != "" {
 			_, _ = fmt.Fprintf(stdout, "channel: %s\n", cid)
+		}
+		if len(running) > 0 {
+			renderTaskTable(stdout, running, false, d.nowTime().UTC())
 		}
 	}
 	return 0

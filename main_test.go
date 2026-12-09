@@ -182,8 +182,8 @@ func TestHelpAndVersion(t *testing.T) {
 	if code := runWith([]string{"version"}, &stdout, &stderr, fakeDeps(t, defaultFakeBins(), nil)); code != 0 {
 		t.Fatalf("version code = %d, want 0", code)
 	}
-	if stdout.String() != "dialtone agent 0.2.0\n" {
-		t.Fatalf("version = %q, want %q", stdout.String(), "dialtone agent 0.2.0\n")
+	if stdout.String() != "dialtone agent "+pluginVersion+"\n" {
+		t.Fatalf("version = %q, want %q", stdout.String(), "dialtone agent "+pluginVersion+"\n")
 	}
 }
 
@@ -341,7 +341,7 @@ func TestMissingShellAllowsHelpVersionDryRun(t *testing.T) {
 	if code := runWith([]string{"version"}, &stdout, &stderr, newDeps(t)); code != 0 {
 		t.Fatalf("version: code = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if stdout.String() != "dialtone agent 0.2.0\n" || stderr.Len() != 0 {
+	if stdout.String() != "dialtone agent "+pluginVersion+"\n" || stderr.Len() != 0 {
 		t.Fatalf("version: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 

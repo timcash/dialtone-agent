@@ -7,13 +7,16 @@ The plugin never reads API keys or credential values. Instead, it passes key ser
 ## Usage
 
 ```text
-usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
+usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--stream] [--detach] [--dry-run]
+       dialtone agent ps [--all] [--full] [--node <peer|all>] [--json]
+       dialtone agent inspect <run-id|last> [--node <peer>] [--lines 20] [--json]
+       dialtone agent status [<run-id|last> | --all] [--node <peer|all>] [--json]
+       dialtone agent inject <run-id|last> [--message <text> | <text...>] [--node <peer>] [--deliver-now] [--json]
        dialtone agent logs
        dialtone agent logs last
        dialtone agent logs <run-id>
        dialtone agent test [--json] [--offline] [--runs N] [--api <url>]
        dialtone agent doctor [--json] [--api <url>]
-       dialtone agent status [--json]
        dialtone agent auth <status|help> [--json]
        dialtone agent version
        dialtone agent help
@@ -45,6 +48,36 @@ After installation as plugin `agent`, invoke commands as `dialtone agent ...`.
 - When `--keys` is omitted, defaults are `codex=openai`, `claude=anthropic`, `grok=grok`, and `agy=none`.
 - Pass `--keys none` to turn keys off, or a comma-separated list such as `--keys openai,grok` to nest multiple services in order.
 - Pass `--dry-run` to print the final argv as a single JSON array without running the CLI or writing a log.
+
+## Live Task Status, Metadata, Injection, and Session Logs
+
+Every launched agent writes live task state to `~/.dialtone-agent/tasks/<run-id>.json` (`%LOCALAPPDATA%\dialtone-agent\tasks\` on Windows) and streams flushed session logs to `~/.dialtone-agent/logs/<UTC>-<cli>-<run-id>.log` (discovered automatically by `dialtone logs`).
+
+```sh
+# Launch an agent with explicit system prompt, model, effort, and live stream stdin
+dialtone agent claude \
+  --prompt "refactor auth middleware" \
+  --system-prompt "Keep changes minimal and run go test." \
+  --model claude-opus-4-6 \
+  --effort high \
+  --stream --detach
+
+# Query all running agents across the mesh (prompt, system_prompt, provider, model, effort, session_log)
+dialtone agent ps --node all --full
+dialtone agent ps --node all --json
+
+# Query status and full metadata of a specific task at any time
+dialtone agent status <run-id> --json
+dialtone agent inspect <run-id> --node legion
+
+# Inject a message into any running agent (delivered live via stdin in --stream mode or continuation turn)
+dialtone agent inject <run-id> "give me a quick status update"
+dialtone agent inject <run-id> --node legion --message "prioritize fixing the failing test"
+
+# Pull or tail the agent's session logs through dialtone logs
+dialtone logs dialtone-agent --file <run-id> --follow
+dialtone logs query --run <run-id> --json
+```
 
 ## Key Handling
 

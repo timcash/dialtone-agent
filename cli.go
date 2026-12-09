@@ -18,17 +18,20 @@ import (
 
 const (
 	pluginName    = "agent"
-	pluginVersion = "0.2.0"
+	pluginVersion = "0.3.0"
 	pluginRuntime = "go"
 
 	missingShellErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell"
-	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--dry-run]
+	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--stream] [--detach] [--dry-run]
+       dialtone agent ps [--all] [--full] [--node <peer|all>] [--json]
+       dialtone agent inspect <run-id|last> [--node <peer>] [--lines 20] [--json]
+       dialtone agent status [<run-id|last> | --all] [--node <peer|all>] [--json]
+       dialtone agent inject <run-id|last> [--message <text> | <text...>] [--node <peer>] [--deliver-now] [--json]
        dialtone agent logs
        dialtone agent logs last
        dialtone agent logs <run-id>
        dialtone agent test [--json] [--offline] [--runs N] [--api <url>]
        dialtone agent doctor [--json] [--api <url>]
-       dialtone agent status [--json]
        dialtone agent auth <status|help> [--json]
        dialtone agent version
        dialtone agent help
@@ -85,7 +88,6 @@ type deps struct {
 func defaultDeps() deps {
 	return deps{
 		lookPath: resolveBinary,
-		execCmd:  defaultExec,
 		hasShell: shellPluginInstalled,
 		logDir:   defaultLogDir,
 		now:      time.Now,
@@ -114,12 +116,18 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 		return runAuth(args[1:], stdout, stderr)
 	case "logs":
 		return runLogs(args[1:], stdout, stderr, d)
+	case "ps", "list":
+		return runPS(args[1:], stdout, stderr, d)
+	case "inspect", "task":
+		return runInspect(args[1:], stdout, stderr, d)
+	case "inject", "send":
+		return runInject(args[1:], stdout, stderr, d)
 	case "test":
 		return dispatchTest(args[1:], stdout, stderr, d)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr, d)
 	case "status":
-		return runStatus(args[1:], stdout, stderr)
+		return runStatus(args[1:], stdout, stderr, d)
 	case "install":
 		return runRepoInstall(stdout, stderr)
 	case "lint":
@@ -182,8 +190,16 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 	fs := flag.NewFlagSet(cli, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {}
-	prompt, keysFlag := fs.String("prompt", "", ""), fs.String("keys", spec.defKey, "")
-	model, workdir := fs.String("model", spec.defModel, ""), fs.String("workdir", "", "")
+	prompt := fs.String("prompt", "", "")
+	systemPrompt := fs.String("system-prompt", "", "")
+	systemPromptFile := fs.String("system-prompt-file", "", "")
+	effort := fs.String("effort", "", "")
+	keysFlag := fs.String("keys", spec.defKey, "")
+	model := fs.String("model", spec.defModel, "")
+	workdir := fs.String("workdir", "", "")
+	streamMode := fs.Bool("stream", false, "")
+	detach := fs.Bool("detach", false, "")
+	explicitRunID := fs.String("run-id", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -200,6 +216,19 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintln(stderr, "dialtone-agent: --prompt is required")
 		return 2
 	}
+	sysPrompt := strings.TrimSpace(*systemPrompt)
+	if *systemPromptFile != "" {
+		b, err := os.ReadFile(*systemPromptFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "dialtone-agent: read --system-prompt-file: %v\n", err)
+			return 2
+		}
+		if sysPrompt != "" {
+			sysPrompt += "\n\n" + strings.TrimSpace(string(b))
+		} else {
+			sysPrompt = strings.TrimSpace(string(b))
+		}
+	}
 	if !*dryRun && (d.hasShell == nil || !d.hasShell()) {
 		fmt.Fprintln(stderr, missingShellErr)
 		return 2
@@ -209,11 +238,65 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "dialtone-agent: %s not found: %v\n", cli, err)
 		return 2
 	}
+
+	effFlag := strings.TrimSpace(*effort)
+	effRecorded := effFlag
+	if effRecorded == "" {
+		effRecorded = defaultEffortForCLI(cli)
+	}
+
+	effectivePrompt := *prompt
 	argv := append([]string{cliPath}, spec.pre...)
 	if *model != "" {
 		argv = append(argv, "--model", *model)
 	}
-	argv = append(append(argv, spec.post...), *prompt)
+
+	switch cli {
+	case "agy":
+		eff := effFlag
+		if eff == "" {
+			eff = "high"
+		}
+		if sysPrompt != "" {
+			effectivePrompt = "System instructions:\n" + sysPrompt + "\n\nTask:\n" + *prompt
+		}
+		if *streamMode {
+			argv = append(argv, "--effort", eff, "--print", "--input-format", "stream-json", "--output-format", "stream-json")
+		} else {
+			argv = append(argv, "--effort", eff, "--print", effectivePrompt)
+		}
+	case "claude":
+		if sysPrompt != "" {
+			argv = append(argv, "--system-prompt", sysPrompt)
+		}
+		if effFlag != "" {
+			argv = append(argv, "--effort", effFlag)
+		}
+		if *streamMode {
+			argv = append(argv, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json")
+		} else {
+			argv = append(argv, "--print", effectivePrompt)
+		}
+	case "codex":
+		if effFlag != "" {
+			argv = append(argv, "-c", "model_reasoning_effort="+effFlag)
+		}
+		if sysPrompt != "" {
+			effectivePrompt = "System instructions:\n" + sysPrompt + "\n\nTask:\n" + *prompt
+		}
+		argv = append(argv, effectivePrompt)
+	case "grok":
+		if sysPrompt != "" {
+			argv = append(argv, "--rules", sysPrompt)
+		}
+		if effFlag != "" {
+			argv = append(argv, "--reasoning-effort", effFlag)
+		}
+		argv = append(argv, "--single", effectivePrompt)
+	default:
+		argv = append(append(argv, spec.post...), effectivePrompt)
+	}
+
 	keys := parseKeys(*keysFlag)
 	if len(keys) > 0 {
 		authPath, err := d.lookPath("auth")
@@ -240,24 +323,279 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			loggedWorkdir = wd
 		}
 	}
-	rl, logErr := openRunLog(d, cli, *model, keys, loggedWorkdir, *prompt, d.nowTime().UTC())
+
+	runID := strings.TrimSpace(*explicitRunID)
+	if runID == "" {
+		if id, err := d.generateRunID(); err == nil {
+			runID = id
+		}
+	}
+
+	// Detached background launch: re-exec ourselves without --detach and return task metadata immediately.
+	if *detach {
+		selfExe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(stderr, "dialtone-agent: detach resolve executable: %v\n", err)
+			return 1
+		}
+		childArgs := []string{cli, "--run-id", runID, "--prompt", *prompt, "--keys", *keysFlag}
+		if *model != "" {
+			childArgs = append(childArgs, "--model", *model)
+		}
+		if effFlag != "" {
+			childArgs = append(childArgs, "--effort", effFlag)
+		}
+		if sysPrompt != "" {
+			childArgs = append(childArgs, "--system-prompt", sysPrompt)
+		}
+		if *workdir != "" {
+			childArgs = append(childArgs, "--workdir", *workdir)
+		}
+		if *streamMode {
+			childArgs = append(childArgs, "--stream")
+		}
+		bg := exec.Command(selfExe, childArgs...)
+		bg.Dir = loggedWorkdir
+		bg.Stdin = nil
+		bg.Stdout = nil
+		bg.Stderr = nil
+		if err := bg.Start(); err != nil {
+			fmt.Fprintf(stderr, "dialtone-agent: detach start failed: %v\n", err)
+			return 1
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{
+			"status":         "running",
+			"run_id":         runID,
+			"supervisor_pid": bg.Process.Pid,
+			"node":           localNodeName(),
+			"provider":       providerForCLI(cli),
+			"cli":            cli,
+			"model":          *model,
+			"effort":         effRecorded,
+			"stream_mode":    *streamMode,
+		})
+		return 0
+	}
+
+	startTime := d.nowTime().UTC()
+	rl, logErr := openRunLog(d, runID, cli, *model, effRecorded, keys, loggedWorkdir, sysPrompt, *prompt, startTime)
 	if logErr != nil {
 		fmt.Fprintf(stderr, "dialtone-agent: log error: %v\n", logErr)
 	}
+	if rl != nil && rl.runID != "" {
+		runID = rl.runID
+	}
+
+	tasksDir, tasksErr := resolveTasksDir(d)
+	var taskRec *TaskRecord
+	if tasksErr == nil && runID != "" {
+		logPath := ""
+		if rl != nil {
+			logPath = rl.path
+		}
+		taskRec = &TaskRecord{
+			Schema:        taskSchema,
+			RunID:         runID,
+			Node:          localNodeName(),
+			Status:        "running",
+			SupervisorPID: os.Getpid(),
+			Provider:      providerForCLI(cli),
+			CLI:           cli,
+			Model:         *model,
+			Effort:        effRecorded,
+			Keys:          keys,
+			Workdir:       loggedWorkdir,
+			Prompt:        *prompt,
+			SystemPrompt:  sysPrompt,
+			StreamMode:    *streamMode,
+			StartedAt:     startTime.Format(time.RFC3339),
+			UpdatedAt:     startTime.Format(time.RFC3339),
+			SessionLog:    logPath,
+			InboxPath:     taskInboxPath(tasksDir, runID),
+		}
+		_ = writeTaskRecord(tasksDir, taskRec)
+	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin = *workdir, strings.NewReader("")
+	cmd.Dir = *workdir
+	var stdinPipeW *io.PipeWriter
+	if *streamMode {
+		pr, pw := io.Pipe()
+		cmd.Stdin = pr
+		stdinPipeW = pw
+		go func() {
+			if cli == "agy" || cli == "claude" {
+				_, _ = pw.Write(formatStreamJSONUserMessage(effectivePrompt))
+			} else {
+				_, _ = io.WriteString(pw, effectivePrompt+"\n")
+			}
+		}()
+	} else {
+		cmd.Stdin = strings.NewReader("")
+	}
 	if rl != nil {
 		cmd.Stdout = io.MultiWriter(stdout, rl)
 		cmd.Stderr = io.MultiWriter(stderr, rl)
 	} else {
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 	}
-	code := d.execCmd(cmd)
+
+	// Start live inbox delivery goroutine when stream stdin pipe is open.
+	stopInbox := make(chan struct{})
+	deliveredIDs := map[string]bool{}
+	var inboxDone chan struct{}
+	if taskRec != nil && stdinPipeW != nil {
+		inboxDone = make(chan struct{})
+		go func() {
+			defer close(inboxDone)
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopInbox:
+					return
+				case <-ticker.C:
+					msgs, err := readInboxMessages(taskRec.InboxPath)
+					if err != nil {
+						continue
+					}
+					for _, m := range msgs {
+						if m.Delivered || deliveredIDs[m.ID] {
+							continue
+						}
+						var payload []byte
+						if cli == "agy" || cli == "claude" {
+							payload = formatStreamJSONUserMessage(m.Message)
+						} else {
+							payload = []byte(m.Message + "\n")
+						}
+						if _, wErr := stdinPipeW.Write(payload); wErr == nil {
+							deliveredIDs[m.ID] = true
+							nowStr := d.nowTime().UTC().Format(time.RFC3339)
+							if rl != nil {
+								_, _ = rl.Write([]byte(fmt.Sprintf("%s [inject-delivered id=%s delivery=stdin]\n", nowStr, m.ID)))
+							}
+							if cur, rErr := readTaskRecord(tasksDir, taskRec.RunID); rErr == nil {
+								for i := range cur.InjectedMessages {
+									if cur.InjectedMessages[i].ID == m.ID {
+										cur.InjectedMessages[i].Delivered = true
+										cur.InjectedMessages[i].DeliveredAt = nowStr
+										cur.InjectedMessages[i].Delivery = "stdin"
+									}
+								}
+								cur.UpdatedAt = nowStr
+								_ = writeTaskRecord(tasksDir, cur)
+							}
+						}
+					}
+				}
+			}
+		}()
+	}
+
+	var code int
+	if d.execCmd != nil {
+		code = d.execCmd(cmd)
+	} else {
+		code = runSupervisedExec(cmd, tasksDir, taskRec, d)
+	}
+
+	close(stopInbox)
+	if stdinPipeW != nil {
+		_ = stdinPipeW.Close()
+	}
+	if inboxDone != nil {
+		<-inboxDone
+	}
+
+	// For one-shot runs, deliver any messages injected while the turn was running via continuation turn(s).
+	if taskRec != nil && !*streamMode {
+		if msgs, err := readInboxMessages(taskRec.InboxPath); err == nil {
+			for _, m := range msgs {
+				if m.Delivered || deliveredIDs[m.ID] {
+					continue
+				}
+				contArgv, cErr := buildContinueArgv(cli, cliPath, *model, effRecorded, m.Message, keys, d)
+				if cErr != nil {
+					continue
+				}
+				nowStr := d.nowTime().UTC().Format(time.RFC3339)
+				if rl != nil {
+					_, _ = rl.Write([]byte(fmt.Sprintf("\n%s [inject-turn id=%s delivery=continue] %s\n", nowStr, m.ID, m.Message)))
+				}
+				contCmd := exec.Command(contArgv[0], contArgv[1:]...)
+				contCmd.Dir = *workdir
+				contCmd.Stdin = strings.NewReader("")
+				if rl != nil {
+					contCmd.Stdout = io.MultiWriter(stdout, rl)
+					contCmd.Stderr = io.MultiWriter(stderr, rl)
+				} else {
+					contCmd.Stdout, contCmd.Stderr = stdout, stderr
+				}
+				var cCode int
+				if d.execCmd != nil {
+					cCode = d.execCmd(contCmd)
+				} else {
+					cCode = runSupervisedExec(contCmd, tasksDir, taskRec, d)
+				}
+				deliveredIDs[m.ID] = true
+				doneAt := d.nowTime().UTC().Format(time.RFC3339)
+				if cur, rErr := readTaskRecord(tasksDir, taskRec.RunID); rErr == nil {
+					for i := range cur.InjectedMessages {
+						if cur.InjectedMessages[i].ID == m.ID {
+							cur.InjectedMessages[i].Delivered = cCode == 0
+							cur.InjectedMessages[i].DeliveredAt = doneAt
+							cur.InjectedMessages[i].Delivery = "continue"
+						}
+					}
+					cur.UpdatedAt = doneAt
+					_ = writeTaskRecord(tasksDir, cur)
+				}
+			}
+		}
+	}
+
+	endTime := d.nowTime().UTC()
 	if rl != nil {
-		_ = rl.finish(d.nowTime().UTC(), code)
+		_ = rl.finish(endTime, code)
+	}
+	if taskRec != nil {
+		if cur, rErr := readTaskRecord(tasksDir, taskRec.RunID); rErr == nil {
+			taskRec = cur
+		}
+		if code == 0 {
+			taskRec.Status = "completed"
+		} else {
+			taskRec.Status = "failed"
+		}
+		exitCopy := code
+		taskRec.ExitCode = &exitCopy
+		taskRec.EndedAt = endTime.Format(time.RFC3339)
+		taskRec.UpdatedAt = taskRec.EndedAt
+		_ = writeTaskRecord(tasksDir, taskRec)
 	}
 	return code
+}
+
+func runSupervisedExec(cmd *exec.Cmd, tasksDir string, taskRec *TaskRecord, d deps) int {
+	if err := cmd.Start(); err != nil {
+		return 1
+	}
+	if taskRec != nil && cmd.Process != nil {
+		taskRec.PID = cmd.Process.Pid
+		taskRec.UpdatedAt = d.nowTime().UTC().Format(time.RFC3339)
+		_ = writeTaskRecord(tasksDir, taskRec)
+	}
+	if err := cmd.Wait(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		return 1
+	}
+	return 0
 }
 
 func parseKeys(raw string) (out []string) {

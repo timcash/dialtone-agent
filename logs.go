@@ -89,11 +89,12 @@ type runLog struct {
 	mu       sync.Mutex
 	file     *os.File
 	path     string
+	runID    string
 	wroteAny bool
 	lastByte byte
 }
 
-func openRunLog(d deps, cli, model string, keys []string, workdir, prompt string, startTime time.Time) (*runLog, error) {
+func openRunLog(d deps, runID, cli, model, effort string, keys []string, workdir, systemPrompt, prompt string, startTime time.Time) (*runLog, error) {
 	dir, err := d.resolveLogDir()
 	if err != nil {
 		return nil, err
@@ -101,13 +102,15 @@ func openRunLog(d deps, cli, model string, keys []string, workdir, prompt string
 	if err := os.MkdirAll(dir, logDirPerm); err != nil {
 		return nil, err
 	}
-	runID, err := d.generateRunID()
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(runID) == "" {
+		runID, err = d.generateRunID()
+		if err != nil {
+			return nil, err
+		}
 	}
 	name := fmt.Sprintf("%s-%s-%s.log", startTime.UTC().Format(logFileTimeFormat), cli, runID)
 	path := filepath.Join(dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, logFilePerm)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, logFilePerm)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +123,19 @@ func openRunLog(d deps, cli, model string, keys []string, workdir, prompt string
 	var hdr strings.Builder
 	fmt.Fprintf(&hdr, "run_id: %s\n", runID)
 	fmt.Fprintf(&hdr, "start_time: %s\n", startTime.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&hdr, "provider: %s\n", providerForCLI(cli))
 	fmt.Fprintf(&hdr, "cli: %s\n", cli)
 	fmt.Fprintf(&hdr, "model: %s\n", formatLogField(model))
+	fmt.Fprintf(&hdr, "effort: %s\n", formatLogField(effort))
 	fmt.Fprintf(&hdr, "keys: %s\n", keysStr)
 	fmt.Fprintf(&hdr, "workdir: %s\n", formatLogField(workdir))
+	if strings.TrimSpace(systemPrompt) != "" {
+		hdr.WriteString("--- system_prompt ---\n")
+		hdr.WriteString(systemPrompt)
+		if !strings.HasSuffix(systemPrompt, "\n") {
+			hdr.WriteByte('\n')
+		}
+	}
 	hdr.WriteString("--- prompt ---\n")
 	hdr.WriteString(prompt)
 	if !strings.HasSuffix(prompt, "\n") {
@@ -135,7 +147,8 @@ func openRunLog(d deps, cli, model string, keys []string, workdir, prompt string
 		_ = f.Close()
 		return nil, err
 	}
-	return &runLog{file: f, path: path}, nil
+	_ = f.Sync()
+	return &runLog{file: f, path: path, runID: runID}, nil
 }
 
 func (l *runLog) Write(p []byte) (int, error) {
@@ -146,6 +159,7 @@ func (l *runLog) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	if l.file != nil {
 		_, _ = l.file.Write(p)
+		_ = l.file.Sync()
 		l.wroteAny = true
 		l.lastByte = p[len(p)-1]
 	}
