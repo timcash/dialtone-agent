@@ -528,7 +528,7 @@ func followLogFile(ctx context.Context, path string, asJSON bool, stdout, stderr
 		return 2
 	}
 
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	buf := make([]byte, 32*1024)
 	for {
