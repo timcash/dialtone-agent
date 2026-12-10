@@ -27,9 +27,9 @@ const (
        dialtone agent inspect <run-id|last> [--node <peer>] [--lines 20] [--json]
        dialtone agent status [<run-id|last> | --all] [--node <peer|all>] [--json]
        dialtone agent inject <run-id|last> [--message <text> | <text...>] [--node <peer>] [--deliver-now] [--json]
-       dialtone agent logs
-       dialtone agent logs last
-       dialtone agent logs <run-id>
+       dialtone agent logs [--follow|--no-follow] [--timeout <dur>] [--json]
+       dialtone agent logs last [--follow|--no-follow] [--timeout <dur>] [--json]
+       dialtone agent logs <run-id> [--follow|--no-follow] [--timeout <dur>] [--json]
        dialtone agent test [--json] [--offline] [--runs N] [--api <url>]
        dialtone agent doctor [--json] [--api <url>]
        dialtone agent auth <status|help> [--json]

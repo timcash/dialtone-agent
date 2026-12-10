@@ -429,7 +429,7 @@ func TestLogsSubcommand(t *testing.T) {
 
 	t.Run("list newest first", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runWith([]string{"logs"}, &stdout, &stderr, logsDeps(t, logDir))
+		code := runWith([]string{"logs", "--no-follow"}, &stdout, &stderr, logsDeps(t, logDir))
 		if code != 0 {
 			t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
 		}
@@ -456,7 +456,7 @@ func TestLogsSubcommand(t *testing.T) {
 
 	t.Run("logs last prints newest run", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runWith([]string{"logs", "last"}, &stdout, &stderr, logsDeps(t, logDir))
+		code := runWith([]string{"logs", "last", "--no-follow"}, &stdout, &stderr, logsDeps(t, logDir))
 		if code != 0 {
 			t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
 		}
@@ -470,7 +470,7 @@ func TestLogsSubcommand(t *testing.T) {
 
 	t.Run("logs by run id prints matching file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runWith([]string{"logs", "2222bbbb"}, &stdout, &stderr, logsDeps(t, logDir))
+		code := runWith([]string{"logs", "2222bbbb", "--no-follow"}, &stdout, &stderr, logsDeps(t, logDir))
 		if code != 0 {
 			t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr.String())
 		}

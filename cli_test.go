@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -174,7 +175,11 @@ func TestCompiledBinaryModeBSmoke(t *testing.T) {
 	}
 	fakeHome := setupHermeticShellHome(t)
 
-	binPath := filepath.Join(t.TempDir(), "dialtone-agent")
+	binName := "dialtone-agent"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
 	build := exec.Command("go", "build", "-o", binPath, ".")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {

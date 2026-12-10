@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -288,30 +291,122 @@ func listLogEntries(dir string) ([]logEntry, error) {
 	return out, nil
 }
 
+type agentLogJSONEntry struct {
+	Timestamp string `json:"timestamp"`
+	RunID     string `json:"run_id"`
+	CLI       string `json:"cli"`
+	ExitCode  string `json:"exit_code"`
+	Path      string `json:"path"`
+}
+
+func parseAgentLogTimeout(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("--timeout requires a positive duration")
+	}
+	if secs, err := strconv.ParseFloat(s, 64); err == nil {
+		if secs <= 0 {
+			return 0, fmt.Errorf("--timeout must be > 0 (got %q)", raw)
+		}
+		return time.Duration(secs * float64(time.Second)), nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid --timeout %q", raw)
+	}
+	return d, nil
+}
+
 func runLogs(args []string, stdout, stderr io.Writer, d deps) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Fprint(stdout, usage)
-		return 0
+	var (
+		target         string
+		followExplicit bool
+		noFollow       bool
+		asJSON         bool
+		listOnly       bool
+		timeout        time.Duration
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help" || arg == "help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		case arg == "-f" || arg == "--follow":
+			followExplicit = true
+			noFollow = false
+		case arg == "--no-follow":
+			noFollow = true
+			followExplicit = false
+		case arg == "--json":
+			asJSON = true
+		case arg == "--list" || arg == "-l":
+			listOnly = true
+		case arg == "--timeout":
+			if i+1 >= len(args) {
+				logError(stderr, "dialtone-agent: --timeout requires a value")
+				return 2
+			}
+			i++
+			dur, err := parseAgentLogTimeout(args[i])
+			if err != nil {
+				logError(stderr, "dialtone-agent: %v", err)
+				return 2
+			}
+			timeout = dur
+		case strings.HasPrefix(arg, "--timeout="):
+			dur, err := parseAgentLogTimeout(strings.TrimPrefix(arg, "--timeout="))
+			if err != nil {
+				logError(stderr, "dialtone-agent: %v", err)
+				return 2
+			}
+			timeout = dur
+		case strings.HasPrefix(arg, "-"):
+			logError(stderr, "dialtone-agent: unknown logs flag %q", arg)
+			return 2
+		default:
+			if target != "" {
+				logError(stderr, "dialtone-agent: unexpected arguments for logs")
+				return 2
+			}
+			target = arg
+		}
 	}
-	if len(args) > 1 {
-		fmt.Fprintln(stderr, "dialtone-agent: unexpected arguments for logs")
-		return 2
-	}
+
 	dir, err := d.resolveLogDir()
 	if err != nil {
-		fmt.Fprintf(stderr, "dialtone-agent: could not resolve log directory: %v\n", err)
+		logError(stderr, "dialtone-agent: could not resolve log directory: %v", err)
 		return 2
 	}
 	entries, err := listLogEntries(dir)
 	if err != nil {
-		fmt.Fprintf(stderr, "dialtone-agent: could not read log directory: %v\n", err)
+		logError(stderr, "dialtone-agent: could not read log directory: %v", err)
 		return 2
 	}
 
-	if len(args) == 0 {
+	effectiveFollow := !noFollow && !listOnly && (!asJSON || followExplicit)
+
+	// Finite list mode: `dialtone agent logs --no-follow` / `--list` / `--json` (without target & without --follow).
+	if target == "" && !effectiveFollow {
 		if len(entries) == 0 {
-			fmt.Fprintln(stderr, "dialtone-agent: no logs found")
+			logError(stderr, "dialtone-agent: no logs found")
 			return 2
+		}
+		if asJSON {
+			out := make([]agentLogJSONEntry, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, agentLogJSONEntry{
+					Timestamp: e.timestamp.UTC().Format(time.RFC3339),
+					RunID:     e.runID,
+					CLI:       e.cli,
+					ExitCode:  readLogExitCode(e.path),
+					Path:      e.path,
+				})
+			}
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(out)
+			return 0
 		}
 		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 		for _, e := range entries {
@@ -328,34 +423,146 @@ func runLogs(args []string, stdout, stderr io.Writer, d deps) int {
 		return 0
 	}
 
-	target := args[0]
-	if target == "last" {
+	var chosen *logEntry
+	if target == "" || target == "last" {
 		if len(entries) == 0 {
-			fmt.Fprintln(stderr, "dialtone-agent: no logs found")
+			logError(stderr, "dialtone-agent: no logs found")
 			return 2
 		}
-		return printLogFile(entries[0].path, stdout, stderr)
-	}
-
-	for _, e := range entries {
-		if strings.EqualFold(e.runID, target) {
-			return printLogFile(e.path, stdout, stderr)
+		chosen = &entries[0]
+	} else {
+		for i := range entries {
+			if strings.EqualFold(entries[i].runID, target) {
+				chosen = &entries[i]
+				break
+			}
+		}
+		if chosen == nil {
+			logError(stderr, "dialtone-agent: unknown log run id %q", target)
+			return 2
 		}
 	}
-	fmt.Fprintf(stderr, "dialtone-agent: unknown log run id %q\n", target)
-	return 2
+
+	if asJSON && !effectiveFollow {
+		raw, err := os.ReadFile(chosen.path)
+		if err != nil {
+			logError(stderr, "dialtone-agent: could not read log file: %v", err)
+			return 2
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{
+			"run_id":    chosen.runID,
+			"cli":       chosen.cli,
+			"timestamp": chosen.timestamp.UTC().Format(time.RFC3339),
+			"exit_code": readLogExitCode(chosen.path),
+			"path":      chosen.path,
+			"content":   string(raw),
+		})
+		return 0
+	}
+
+	if !effectiveFollow {
+		return printLogFile(chosen.path, stdout, stderr)
+	}
+
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return followLogFile(ctx, chosen.path, asJSON, stdout, stderr)
 }
 
 func printLogFile(path string, stdout, stderr io.Writer) int {
 	f, err := os.Open(path)
 	if err != nil {
-		fmt.Fprintf(stderr, "dialtone-agent: could not read log file: %v\n", err)
+		logError(stderr, "dialtone-agent: could not read log file: %v", err)
 		return 2
 	}
 	defer f.Close()
 	if _, err := io.Copy(stdout, f); err != nil {
-		fmt.Fprintf(stderr, "dialtone-agent: could not write log output: %v\n", err)
+		logError(stderr, "dialtone-agent: could not write log output: %v", err)
 		return 2
 	}
 	return 0
+}
+
+func followLogFile(ctx context.Context, path string, asJSON bool, stdout, stderr io.Writer) int {
+	f, err := os.Open(path)
+	if err != nil {
+		logError(stderr, "dialtone-agent: could not read log file: %v", err)
+		return 2
+	}
+	defer f.Close()
+
+	emitChunk := func(data []byte) error {
+		if len(data) == 0 {
+			return nil
+		}
+		if !asJSON {
+			_, err := stdout.Write(data)
+			return err
+		}
+		for _, line := range strings.Split(strings.TrimRight(string(data), "\r\n"), "\n") {
+			b, err := json.Marshal(map[string]string{"line": strings.TrimSuffix(line, "\r")})
+			if err == nil {
+				if _, werr := stdout.Write(append(b, '\n')); werr != nil {
+					return werr
+				}
+			}
+		}
+		return nil
+	}
+
+	// Emit existing content immediately (first byte < 10ms).
+	initial, err := io.ReadAll(f)
+	if err != nil {
+		logError(stderr, "dialtone-agent: could not read log file: %v", err)
+		return 2
+	}
+	offset := int64(len(initial))
+	if err := emitChunk(initial); err != nil {
+		logError(stderr, "dialtone-agent: could not write log output: %v", err)
+		return 2
+	}
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	buf := make([]byte, 32*1024)
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-ticker.C:
+			st, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if st.Size() < offset {
+				if _, err := f.Seek(0, io.SeekStart); err == nil {
+					offset = 0
+				}
+			}
+			if st.Size() == offset {
+				continue
+			}
+			for {
+				n, readErr := f.Read(buf)
+				if n > 0 {
+					offset += int64(n)
+					if err := emitChunk(buf[:n]); err != nil {
+						return 0
+					}
+				}
+				if readErr == io.EOF || n == 0 {
+					break
+				}
+				if readErr != nil {
+					return 0
+				}
+			}
+		}
+	}
 }
