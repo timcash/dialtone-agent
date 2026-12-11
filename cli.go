@@ -18,7 +18,7 @@ import (
 
 const (
 	pluginName    = "agent"
-	pluginVersion = "0.3.0"
+	pluginVersion = "0.3.1"
 	pluginRuntime = "go"
 
 	missingShellErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell"
