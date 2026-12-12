@@ -1,8 +1,8 @@
 # dialtone-agent
 
-`dialtone-agent` is a Dialtone plugin (`github.com/timcash/dialtone-agent`) that launches `agy`, `codex`, `claude`, or `grok` on a node for one non-interactive full-access turn.
+`dialtone-agent` is a Dialtone plugin (`https://dialtone.earth/api/plugins`) that launches `agy`, `codex`, `claude`, or `grok` on a node for one non-interactive full-access turn.
 
-The plugin never reads API keys or credential values. Instead, it passes key service names to the `timcash/auth` CLI via `auth exec <service> --`, nesting invocations in order when multiple services are listed. The Go module targets Go 1.24, uses the Go standard library only, and follows the `dialtone-template` Go CLI contract (`cli.go` + `cli_test.go`).
+The plugin never reads API keys or credential values. Instead, it delegates key service names to `dialtone-auth` (`https://dialtone.earth`) via `dialtone-auth exec <service> --` (or `dialtone lease` / `dialtone auth vault pull`), nesting invocations in order when multiple services are listed. The Go module targets Go 1.24, uses the Go standard library only, and follows the `dialtone-template` Go CLI contract (`cli.go` + `cli_test.go`).
 
 ## Usage
 
@@ -81,9 +81,9 @@ dialtone logs query --run <run-id> --json
 
 ## Key Handling
 
-For each requested service name, `dialtone agent` wraps the target command with `auth exec <service> --` in order (for example, `auth exec openai -- auth exec grok -- <cli ...>`).
+For each requested service name, `dialtone agent` wraps the target command with `dialtone-auth exec <service> --` in order (or uses credentials pulled via `dialtone lease` / `dialtone auth vault pull --hub https://dialtone.earth`).
 
-Keys on a command line can appear in process lists and shell history, which is why this plugin only passes service names and lets `auth exec` inject values through the child env.
+Keys on a command line can appear in process lists and shell history, which is why this plugin only passes service names and lets `dialtone-auth` inject values through the child env.
 
 ## Install and Prerequisites
 
@@ -92,13 +92,13 @@ Keys on a command line can appear in process lists and shell history, which is w
 Linux / macOS (`install.sh`):
 
 ```sh
-sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-agent/main/install.sh) && eval "$s"'
+curl -fsSL https://dialtone.earth/releases/dialtone-agent/install.sh | sh
 ```
 
 Windows PowerShell (`install.ps1`):
 
 ```powershell
-$s = curl.exe -fsSL https://raw.githubusercontent.com/timcash/dialtone-agent/main/install.ps1 | Out-String; if ($LASTEXITCODE) { throw 'install.ps1 download failed' }; iex $s
+irm https://dialtone.earth/releases/dialtone-agent/install.ps1 | iex
 ```
 
 ### Build and Hot-Install on Dialtone

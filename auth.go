@@ -25,7 +25,7 @@ Provider-neutral authentication status contract:
   Exit 2: invalid syntax
 
 dialtone-agent never reads API keys or credential values directly; key service
-names are delegated to timcash/auth via auth exec <service> --.
+names are delegated to dialtone-auth (https://dialtone.earth) via 1-tap leases or vault exec.
 `
 
 func runAuth(args []string, stdout, stderr io.Writer) int {
@@ -74,7 +74,7 @@ func authenticationStatus() authStatusReport {
 		Configured: false,
 		Verified:   false,
 		Status:     "not_configured",
-		NextStep:   "keys are delegated to timcash/auth via auth exec <service> --",
+		NextStep:   "keys are delegated to dialtone-auth (https://dialtone.earth) via dialtone lease / vault pull",
 	}
 }
 

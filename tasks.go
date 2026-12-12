@@ -357,9 +357,12 @@ func buildContinueArgv(cli, cliPath, model, effort, message string, keys []strin
 	}
 
 	if len(keys) > 0 {
-		authPath, err := d.lookPath("auth")
+		authPath, err := d.lookPath("dialtone-auth")
 		if err != nil {
-			return nil, fmt.Errorf("auth not found: %w", err)
+			authPath, err = d.lookPath("auth")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dialtone-auth not found: %w", err)
 		}
 		wrapped := make([]string, 0, len(keys)*4+len(argv))
 		for _, svc := range keys {

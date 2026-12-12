@@ -299,9 +299,12 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 
 	keys := parseKeys(*keysFlag)
 	if len(keys) > 0 {
-		authPath, err := d.lookPath("auth")
+		authPath, err := d.lookPath("dialtone-auth")
 		if err != nil {
-			fmt.Fprintf(stderr, "dialtone-agent: auth not found: %v\n", err)
+			authPath, err = d.lookPath("auth")
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "dialtone-agent: dialtone-auth not found: %v\n", err)
 			return 2
 		}
 		wrapped := make([]string, 0, len(keys)*4+len(argv))
