@@ -77,26 +77,32 @@ var specs = map[string]struct {
 }
 
 type deps struct {
-	lookPath         func(string) (string, error)
-	execCmd          func(*exec.Cmd) int
-	hasShell         func() bool
-	logDir           func() (string, error)
-	now              func() time.Time
-	newRunID         func() (string, error)
-	injectLoopPrompt bool
-	reportRun        func(*TaskRecord)
+	lookPath          func(string) (string, error)
+	execCmd           func(*exec.Cmd) int
+	hasShell          func() bool
+	logDir            func() (string, error)
+	now               func() time.Time
+	newRunID          func() (string, error)
+	injectLoopPrompt  bool
+	reportRun         func(*TaskRecord)
+	pingRun           func(*TaskRecord)
+	heartbeatInterval time.Duration
 }
 
 func defaultDeps() deps {
 	return deps{
-		lookPath:         resolveBinary,
-		hasShell:         shellPluginInstalled,
-		logDir:           defaultLogDir,
-		now:              time.Now,
-		newRunID:         randomRunID,
-		injectLoopPrompt: true,
+		lookPath:          resolveBinary,
+		hasShell:          shellPluginInstalled,
+		logDir:            defaultLogDir,
+		now:               time.Now,
+		newRunID:          randomRunID,
+		injectLoopPrompt:  true,
+		heartbeatInterval: 60 * time.Second,
 		reportRun: func(rec *TaskRecord) {
 			reportAgentRunToEarth(rec, "", "")
+		},
+		pingRun: func(rec *TaskRecord) {
+			pingAgentRunToEarth(rec, "", "")
 		},
 	}
 }
@@ -566,6 +572,28 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		}()
 	}
 
+	// Start background liveness heartbeat ticker so dialtone.earth keeps this run in the live Agents table.
+	stopHeartbeat := make(chan struct{})
+	var heartbeatDone chan struct{}
+	if taskRec != nil && d.pingRun != nil && d.heartbeatInterval > 0 {
+		heartbeatDone = make(chan struct{})
+		hbInterval := d.heartbeatInterval
+		hbRec := *taskRec
+		go func() {
+			defer close(heartbeatDone)
+			ticker := time.NewTicker(hbInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopHeartbeat:
+					return
+				case <-ticker.C:
+					d.pingRun(&hbRec)
+				}
+			}
+		}()
+	}
+
 	var code int
 	if d.execCmd != nil {
 		code = d.execCmd(cmd)
@@ -573,6 +601,10 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		code = runSupervisedExec(cmd, tasksDir, taskRec, d)
 	}
 
+	close(stopHeartbeat)
+	if heartbeatDone != nil {
+		<-heartbeatDone
+	}
 	close(stopInbox)
 	if stdinPipeW != nil {
 		_ = stdinPipeW.Close()

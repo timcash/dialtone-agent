@@ -212,3 +212,55 @@ func reportAgentRunToEarth(rec *TaskRecord, hubURL, token string) {
 	}
 	_ = resp.Body.Close()
 }
+
+// pingAgentRunToEarth sends a lightweight liveness heartbeat to
+// POST <hub>/api/channels/<ch>/agents/ping while a dialtone-agent task is running
+// so the worker keeps it in the live agent table and detects crashed/stale runs.
+func pingAgentRunToEarth(rec *TaskRecord, hubURL, token string) {
+	if rec == nil || rec.RunID == "" {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("DIALTONE_AGENT_NO_REPORT")) == "1" {
+		return
+	}
+	if hubURL == "" {
+		hubURL = dialtoneEarthBaseURL()
+	}
+	if token == "" {
+		token = loadDialtoneEarthToken()
+	}
+	if token == "" {
+		return
+	}
+	ch := strings.TrimSpace(rec.Channel)
+	if ch == "" {
+		ch = "metal"
+	}
+	payload := map[string]any{
+		"run_id":   rec.RunID,
+		"agent_id": rec.RunID,
+		"name":     fmt.Sprintf("%s@%s", rec.CLI, rec.Node),
+		"node":     rec.Node,
+		"cli":      rec.CLI,
+		"role":     rec.Role,
+		"repos":    rec.Repos,
+		"pid":      rec.PID,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	endpoint := fmt.Sprintf("%s/api/channels/%s/agents/ping", strings.TrimRight(hubURL, "/"), url.PathEscape(ch))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
+}

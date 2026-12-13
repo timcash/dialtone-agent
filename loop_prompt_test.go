@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestLoopSystemPromptInjectedByRoleAndNoLoopOptOut(t *testing.T) {
@@ -171,5 +173,47 @@ func TestAgentRunExportsLoopEnvAndReportsToEarth(t *testing.T) {
 	}
 	if reports[1]["status"] != "completed" || reports[1]["role"] != "work" {
 		t.Errorf("unexpected end report: %+v", reports[1])
+	}
+}
+
+func TestAgentRunSendsHeartbeatPingsWhileRunning(t *testing.T) {
+	var mu sync.Mutex
+	var pingCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/channels/metal/agents/ping" {
+			mu.Lock()
+			pingCount++
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	d := fakeDeps(t, defaultFakeBins(), func(cmd *exec.Cmd) int {
+		time.Sleep(85 * time.Millisecond)
+		return 0
+	})
+	d.heartbeatInterval = 25 * time.Millisecond
+	d.pingRun = func(rec *TaskRecord) {
+		pingAgentRunToEarth(rec, srv.URL, "dtcli_hb_tok")
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runWith([]string{
+		"codex",
+		"--prompt", "Long task",
+		"--role", "plan",
+		"--channel", "metal",
+		"--run-id", "run-hb-1",
+	}, &stdout, &stderr, d)
+	if code != 0 {
+		t.Fatalf("run exit=%d stderr=%s", code, stderr.String())
+	}
+	mu.Lock()
+	got := pingCount
+	mu.Unlock()
+	if got < 1 {
+		t.Fatalf("expected at least 1 heartbeat ping during active run, got %d", got)
 	}
 }
