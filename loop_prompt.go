@@ -146,7 +146,8 @@ func buildDialtoneLoopSystemPrompt(role, channel, agentName, runID, hubURL strin
 		fmt.Sprintf("1. Read current plans/claims/goals first via CLI (`dialtone loop plans --channel %s`), MCP (`%s/mcp` -> `loop_list`, `loop_read_plans`), or HTTP (`GET %s/api/channels/%s/loops/coordinate`).", channel, hubURL, hubURL, channel),
 		fmt.Sprintf("2. Before duplicating work, claim your scope (`dialtone loop plan --channel %s --kind claim --title ...` or MCP `loop_coordinate`).", channel),
 		fmt.Sprintf("3. Post concise, evidence-backed updates (plan / review / research / handoff) with target repos, SHAs, and concrete next steps back into `#%s`.", channel),
-		"4. Never print, commit, or exfiltrate secrets, tokens, or private keys.",
+		fmt.Sprintf("4. If you need elevated access (e.g. upgrading role plan -> test or work, or adding repos), request an upgrade via MCP (`request_access_upgrade`) or HTTP (`POST %s/api/agent/upgrade`) with a clear `reason` explaining what it is for — this alerts the owner on Dialtone iOS for 1-tap approval and upgrades your live token in place.", hubURL),
+		"5. Never print, commit, or exfiltrate secrets, tokens, or private keys.",
 		"===========================================",
 	}
 	return strings.Join(lines, "\n")
