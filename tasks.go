@@ -46,6 +46,9 @@ type TaskRecord struct {
 	CLI              string            `json:"cli"`
 	Model            string            `json:"model"`
 	Effort           string            `json:"effort"`
+	Role             string            `json:"role,omitempty"`
+	Repos            []string          `json:"repos,omitempty"`
+	Channel          string            `json:"channel,omitempty"`
 	Keys             []string          `json:"keys,omitempty"`
 	Workdir          string            `json:"workdir"`
 	Prompt           string            `json:"prompt"`

@@ -22,7 +22,7 @@ const (
 	pluginRuntime = "go"
 
 	missingShellErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell"
-	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--stream] [--detach] [--dry-run]
+	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--role <plan|test|work|full>] [--repos <r1,r2>] [--channel <name>] [--no-loop-prompt] [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--stream] [--detach] [--dry-run]
        dialtone agent ps [--all] [--full] [--node <peer|all>] [--json]
        dialtone agent inspect <run-id|last> [--node <peer>] [--lines 20] [--json]
        dialtone agent status [<run-id|last> | --all] [--node <peer|all>] [--json]
@@ -77,21 +77,27 @@ var specs = map[string]struct {
 }
 
 type deps struct {
-	lookPath func(string) (string, error)
-	execCmd  func(*exec.Cmd) int
-	hasShell func() bool
-	logDir   func() (string, error)
-	now      func() time.Time
-	newRunID func() (string, error)
+	lookPath         func(string) (string, error)
+	execCmd          func(*exec.Cmd) int
+	hasShell         func() bool
+	logDir           func() (string, error)
+	now              func() time.Time
+	newRunID         func() (string, error)
+	injectLoopPrompt bool
+	reportRun        func(*TaskRecord)
 }
 
 func defaultDeps() deps {
 	return deps{
-		lookPath: resolveBinary,
-		hasShell: shellPluginInstalled,
-		logDir:   defaultLogDir,
-		now:      time.Now,
-		newRunID: randomRunID,
+		lookPath:         resolveBinary,
+		hasShell:         shellPluginInstalled,
+		logDir:           defaultLogDir,
+		now:              time.Now,
+		newRunID:         randomRunID,
+		injectLoopPrompt: true,
+		reportRun: func(rec *TaskRecord) {
+			reportAgentRunToEarth(rec, "", "")
+		},
 	}
 }
 
@@ -193,6 +199,10 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 	prompt := fs.String("prompt", "", "")
 	systemPrompt := fs.String("system-prompt", "", "")
 	systemPromptFile := fs.String("system-prompt-file", "", "")
+	roleFlag := fs.String("role", "", "")
+	reposFlag := fs.String("repos", "", "")
+	channelFlag := fs.String("channel", "metal", "")
+	noLoopPrompt := fs.Bool("no-loop-prompt", false, "")
 	effort := fs.String("effort", "", "")
 	keysFlag := fs.String("keys", spec.defKey, "")
 	model := fs.String("model", spec.defModel, "")
@@ -216,6 +226,16 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintln(stderr, "dialtone-agent: --prompt is required")
 		return 2
 	}
+	role, err := normalizeAgentRole(*roleFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "dialtone-agent: %v\n", err)
+		return 2
+	}
+	repos := parseCSVList(*reposFlag)
+	channel := strings.ToLower(strings.TrimSpace(*channelFlag))
+	if channel == "" {
+		channel = "metal"
+	}
 	sysPrompt := strings.TrimSpace(*systemPrompt)
 	if *systemPromptFile != "" {
 		b, err := os.ReadFile(*systemPromptFile)
@@ -237,6 +257,46 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "dialtone-agent: %s not found: %v\n", cli, err)
 		return 2
+	}
+
+	loggedWorkdir := *workdir
+	if loggedWorkdir == "" {
+		if wd, err := os.Getwd(); err == nil && wd != "" {
+			loggedWorkdir = wd
+		}
+	}
+	if len(repos) == 0 && strings.TrimSpace(*workdir) != "" {
+		if inferred := inferRepoFromWorkdir(*workdir); inferred != "" {
+			repos = []string{inferred}
+		}
+	}
+
+	runID := strings.TrimSpace(*explicitRunID)
+	if runID == "" && !*dryRun {
+		if id, err := d.generateRunID(); err == nil {
+			runID = id
+		}
+	}
+
+	shouldInjectLoop := !*noLoopPrompt && (d.injectLoopPrompt || strings.TrimSpace(*roleFlag) != "" || strings.TrimSpace(*reposFlag) != "")
+	if shouldInjectLoop && !strings.Contains(sysPrompt, "=== DIALTONE LOOP & ROLE ACCESS CONTROL ===") {
+		loopRunID := runID
+		if loopRunID == "" {
+			loopRunID = "dry-run"
+		}
+		loopHeader := buildDialtoneLoopSystemPrompt(
+			role,
+			channel,
+			fmt.Sprintf("%s@%s", cli, localNodeName()),
+			loopRunID,
+			dialtoneEarthBaseURL(),
+			repos,
+		)
+		if sysPrompt != "" {
+			sysPrompt = loopHeader + "\n\n" + sysPrompt
+		} else {
+			sysPrompt = loopHeader
+		}
 	}
 
 	effFlag := strings.TrimSpace(*effort)
@@ -320,20 +380,6 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		return 0
 	}
 
-	loggedWorkdir := *workdir
-	if loggedWorkdir == "" {
-		if wd, err := os.Getwd(); err == nil && wd != "" {
-			loggedWorkdir = wd
-		}
-	}
-
-	runID := strings.TrimSpace(*explicitRunID)
-	if runID == "" {
-		if id, err := d.generateRunID(); err == nil {
-			runID = id
-		}
-	}
-
 	// Detached background launch: re-exec ourselves without --detach and return task metadata immediately.
 	if *detach {
 		selfExe, err := os.Executable()
@@ -341,7 +387,13 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			fmt.Fprintf(stderr, "dialtone-agent: detach resolve executable: %v\n", err)
 			return 1
 		}
-		childArgs := []string{cli, "--run-id", runID, "--prompt", *prompt, "--keys", *keysFlag}
+		childArgs := []string{cli, "--run-id", runID, "--prompt", *prompt, "--keys", *keysFlag, "--role", role, "--channel", channel}
+		if len(repos) > 0 {
+			childArgs = append(childArgs, "--repos", strings.Join(repos, ","))
+		}
+		if *noLoopPrompt {
+			childArgs = append(childArgs, "--no-loop-prompt")
+		}
 		if *model != "" {
 			childArgs = append(childArgs, "--model", *model)
 		}
@@ -377,6 +429,9 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			"cli":            cli,
 			"model":          *model,
 			"effort":         effRecorded,
+			"role":           role,
+			"repos":          repos,
+			"channel":        channel,
 			"stream_mode":    *streamMode,
 		})
 		return 0
@@ -408,6 +463,9 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			CLI:           cli,
 			Model:         *model,
 			Effort:        effRecorded,
+			Role:          role,
+			Repos:         repos,
+			Channel:       channel,
 			Keys:          keys,
 			Workdir:       loggedWorkdir,
 			Prompt:        *prompt,
@@ -419,10 +477,20 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			InboxPath:     taskInboxPath(tasksDir, runID),
 		}
 		_ = writeTaskRecord(tasksDir, taskRec)
+		if d.reportRun != nil {
+			d.reportRun(taskRec)
+		}
 	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = *workdir
+	cmd.Env = append(os.Environ(),
+		"DIALTONE_AGENT_ROLE="+role,
+		"DIALTONE_AGENT_REPOS="+strings.Join(repos, ","),
+		"DIALTONE_CHANNEL="+channel,
+		"DIALTONE_AGENT_RUN_ID="+runID,
+		"DIALTONE_EARTH_URL="+dialtoneEarthBaseURL(),
+	)
 	var stdinPipeW *io.PipeWriter
 	if *streamMode {
 		pr, pw := io.Pipe()
@@ -530,6 +598,7 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 				}
 				contCmd := exec.Command(contArgv[0], contArgv[1:]...)
 				contCmd.Dir = *workdir
+				contCmd.Env = cmd.Env
 				contCmd.Stdin = strings.NewReader("")
 				if rl != nil {
 					contCmd.Stdout = io.MultiWriter(stdout, rl)
@@ -578,6 +647,9 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		taskRec.EndedAt = endTime.Format(time.RFC3339)
 		taskRec.UpdatedAt = taskRec.EndedAt
 		_ = writeTaskRecord(tasksDir, taskRec)
+		if d.reportRun != nil {
+			d.reportRun(taskRec)
+		}
 	}
 	return code
 }
