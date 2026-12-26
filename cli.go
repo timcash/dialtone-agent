@@ -22,7 +22,7 @@ const (
 	pluginRuntime = "go"
 
 	missingShellErr = "dialtone agent requires the shell plugin. Install it with: dialtone plugin install shell"
-	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--role <plan|test|work|full>] [--repos <r1,r2>] [--channel <name>] [--no-loop-prompt] [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--stream] [--detach] [--dry-run]
+	usage           = `usage: dialtone agent <agy|codex|claude|grok> --prompt <text> [--role <plan|test|work|full>] [--repos <r1,r2>] [--channel <name>] [--no-loop-prompt] [--system-prompt <text>] [--system-prompt-file <path>] [--effort <level>] [--keys svc1,svc2] [--model <id>] [--workdir <dir>] [--session <id>] [--output-format <json|stream-json>] [--stream] [--detach] [--dry-run]
        dialtone agent ps [--all] [--full] [--node <peer|all>] [--json]
        dialtone agent inspect <run-id|last> [--node <peer>] [--lines 20] [--json]
        dialtone agent status [<run-id|last> | --all] [--node <peer|all>] [--json]
@@ -213,6 +213,8 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 	keysFlag := fs.String("keys", spec.defKey, "")
 	model := fs.String("model", spec.defModel, "")
 	workdir := fs.String("workdir", "", "")
+	sessionFlag := fs.String("session", "", "")
+	outputFormatFlag := fs.String("output-format", "", "")
 	streamMode := fs.Bool("stream", false, "")
 	detach := fs.Bool("detach", false, "")
 	explicitRunID := fs.String("run-id", "", "")
@@ -318,6 +320,9 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		argv = append(argv, "--model", *model)
 	}
 
+	sessionID := strings.TrimSpace(*sessionFlag)
+	outputFormat := strings.ToLower(strings.TrimSpace(*outputFormatFlag))
+
 	switch cli {
 	case "agy":
 		eff := effFlag
@@ -327,10 +332,17 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		if sysPrompt != "" {
 			effectivePrompt = "System instructions:\n" + sysPrompt + "\n\nTask:\n" + *prompt
 		}
+		argv = append(argv, "--effort", eff)
+		if sessionID != "" {
+			argv = append(argv, "--conversation", sessionID)
+		}
 		if *streamMode {
-			argv = append(argv, "--effort", eff, "--print", "--input-format", "stream-json", "--output-format", "stream-json")
+			argv = append(argv, "--print", "--input-format", "stream-json", "--output-format", "stream-json")
 		} else {
-			argv = append(argv, "--effort", eff, "--print", effectivePrompt)
+			if outputFormat != "" {
+				argv = append(argv, "--output-format", outputFormat)
+			}
+			argv = append(argv, "--print", effectivePrompt)
 		}
 	case "claude":
 		feedViaStdin := !*streamMode && shouldFeedClaudePromptViaStdin(cliPath, effectivePrompt)
@@ -344,13 +356,24 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		if effFlag != "" {
 			argv = append(argv, "--effort", effFlag)
 		}
+		if sessionID != "" {
+			argv = append(argv, "--resume", sessionID)
+		}
 		if *streamMode {
 			argv = append(argv, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json")
-		} else if feedViaStdin {
-			argv = append(argv, "--print")
-			stdinPrompt = effectivePrompt
 		} else {
-			argv = append(argv, "--print", effectivePrompt)
+			if outputFormat != "" {
+				argv = append(argv, "--output-format", outputFormat)
+				if outputFormat == "stream-json" {
+					argv = append(argv, "--verbose")
+				}
+			}
+			if feedViaStdin {
+				argv = append(argv, "--print")
+				stdinPrompt = effectivePrompt
+			} else {
+				argv = append(argv, "--print", effectivePrompt)
+			}
 		}
 	case "codex":
 		if effFlag != "" {
@@ -421,6 +444,12 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 		if *workdir != "" {
 			childArgs = append(childArgs, "--workdir", *workdir)
 		}
+		if sessionID != "" {
+			childArgs = append(childArgs, "--session", sessionID)
+		}
+		if outputFormat != "" {
+			childArgs = append(childArgs, "--output-format", outputFormat)
+		}
 		if *streamMode {
 			childArgs = append(childArgs, "--stream")
 		}
@@ -447,6 +476,7 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			"role":           role,
 			"repos":          repos,
 			"channel":        channel,
+			"session_id":     sessionID,
 			"stream_mode":    *streamMode,
 		})
 		return 0
@@ -486,6 +516,7 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			Prompt:        *prompt,
 			SystemPrompt:  sysPrompt,
 			StreamMode:    *streamMode,
+			SessionID:     sessionID,
 			StartedAt:     startTime.Format(time.RFC3339),
 			UpdatedAt:     startTime.Format(time.RFC3339),
 			SessionLog:    logPath,

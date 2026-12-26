@@ -335,3 +335,161 @@ func TestClaudeLargeAndWindowsBatchPromptUsesStdin(t *testing.T) {
 	}
 }
 
+func TestSessionAndOutputFormatFlagsAcrossClaudeAndAgy(t *testing.T) {
+	dryCases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "claude --session and --output-format json",
+			args: []string{
+				"claude",
+				"--prompt", "continue cube fix",
+				"--session", "sess-loop-42",
+				"--output-format", "json",
+				"--model", "claude-opus-5-6",
+				"--effort", "high",
+				"--no-loop-prompt",
+				"--keys", "none",
+				"--dry-run",
+			},
+			want: []string{
+				"/bin/claude",
+				"--dangerously-skip-permissions",
+				"--permission-mode", "bypassPermissions",
+				"--model", "claude-opus-5-6",
+				"--effort", "high",
+				"--resume", "sess-loop-42",
+				"--output-format", "json",
+				"--print", "continue cube fix",
+			},
+		},
+		{
+			name: "claude --session and --output-format stream-json adds --verbose",
+			args: []string{
+				"claude",
+				"--prompt", "continue cube fix",
+				"--session", "sess-loop-42",
+				"--output-format", "stream-json",
+				"--no-loop-prompt",
+				"--keys", "none",
+				"--dry-run",
+			},
+			want: []string{
+				"/bin/claude",
+				"--dangerously-skip-permissions",
+				"--permission-mode", "bypassPermissions",
+				"--resume", "sess-loop-42",
+				"--output-format", "stream-json",
+				"--verbose",
+				"--print", "continue cube fix",
+			},
+		},
+		{
+			name: "agy --session and --output-format json",
+			args: []string{
+				"agy",
+				"--prompt", "continue cube fix",
+				"--session", "conv-loop-99",
+				"--output-format", "json",
+				"--model", "gemini-4-neon-medium",
+				"--effort", "medium",
+				"--no-loop-prompt",
+				"--keys", "none",
+				"--dry-run",
+			},
+			want: []string{
+				"/bin/agy",
+				"--dangerously-skip-permissions",
+				"--model", "gemini-4-neon-medium",
+				"--effort", "medium",
+				"--conversation", "conv-loop-99",
+				"--output-format", "json",
+				"--print", "continue cube fix",
+			},
+		},
+	}
+
+	for _, tc := range dryCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := fakeDeps(t, defaultFakeBins(), nil)
+			var out, errBuf bytes.Buffer
+			if code := runWith(tc.args, &out, &errBuf, d); code != 0 {
+				t.Fatalf("exit=%d stderr=%s", code, errBuf.String())
+			}
+			var got []string
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("decode argv: %v (%s)", err, out.String())
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("argv mismatch:\ngot:  %#v\nwant: %#v", got, tc.want)
+			}
+		})
+	}
+
+	// Verify Windows claude.cmd keeps stdin prompt delivery intact alongside --resume + --output-format json
+	// and persists SessionID on TaskRecord.
+	bins := defaultFakeBins()
+	bins["claude"] = `C:\Users\corner\AppData\Roaming\npm\claude.cmd`
+	bigPrompt := strings.Repeat("Loopclimber test t54 telemetry snapshot\n", 300) // ~12KB
+	var gotArgs []string
+	var gotStdin string
+	logDir := filepath.Join(t.TempDir(), "logs")
+	d := fakeDeps(t, bins, func(cmd *exec.Cmd) int {
+		gotArgs = append([]string(nil), cmd.Args...)
+		if cmd.Stdin != nil {
+			b, _ := io.ReadAll(cmd.Stdin)
+			gotStdin = string(b)
+		}
+		_, _ = io.WriteString(cmd.Stdout, `{"result":"resumed-ok","session_id":"sess-win-54","num_turns":2}`+"\n")
+		return 0
+	})
+	d.logDir = func() (string, error) { return logDir, nil }
+	d.newRunID = func() (string, error) { return "5454aaaa", nil }
+
+	var out, errBuf bytes.Buffer
+	code := runWith([]string{
+		"claude",
+		"--no-loop-prompt",
+		"--keys", "none",
+		"--channel", "metal",
+		"--model", "claude-opus-5-6",
+		"--effort", "medium",
+		"--session", "sess-win-54",
+		"--output-format", "json",
+		"--prompt", bigPrompt,
+	}, &out, &errBuf, d)
+	if code != 0 {
+		t.Fatalf("windows claude.cmd session run failed exit=%d stderr=%s", code, errBuf.String())
+	}
+	if gotStdin != bigPrompt {
+		t.Fatalf("stdin mismatch: got %d bytes, want %d bytes", len(gotStdin), len(bigPrompt))
+	}
+	wantWinArgs := []string{
+		`C:\Users\corner\AppData\Roaming\npm\claude.cmd`,
+		"--dangerously-skip-permissions",
+		"--permission-mode", "bypassPermissions",
+		"--model", "claude-opus-5-6",
+		"--effort", "medium",
+		"--resume", "sess-win-54",
+		"--output-format", "json",
+		"--print",
+	}
+	if !reflect.DeepEqual(gotArgs, wantWinArgs) {
+		t.Fatalf("windows claude.cmd argv mismatch:\ngot:  %#v\nwant: %#v", gotArgs, wantWinArgs)
+	}
+	tasksDir, err := resolveTasksDir(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := readTaskRecord(tasksDir, "5454aaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.SessionID != "sess-win-54" {
+		t.Fatalf("expected TaskRecord.SessionID=sess-win-54, got %q", rec.SessionID)
+	}
+}
+
+

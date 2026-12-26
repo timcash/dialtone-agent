@@ -54,6 +54,7 @@ type TaskRecord struct {
 	Prompt           string            `json:"prompt"`
 	SystemPrompt     string            `json:"system_prompt"`
 	StreamMode       bool              `json:"stream_mode,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
 	StartedAt        string            `json:"started_at"`
 	UpdatedAt        string            `json:"updated_at"`
 	EndedAt          string            `json:"ended_at,omitempty"`
