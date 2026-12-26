@@ -261,3 +261,77 @@ func TestOneShotMidRunInjectTriggersContinuationTurn(t *testing.T) {
 		t.Fatalf("session log missing continuation output:\n%s", string(rawLog))
 	}
 }
+
+func TestClaudeLargeAndWindowsBatchPromptUsesStdin(t *testing.T) {
+	bigPrompt := strings.Repeat("Cell 001 live telemetry line with | & > % quotes \"ok\"\n", 250) // >13KB
+
+	cases := []struct {
+		name      string
+		claudeBin string
+		prompt    string
+	}{
+		{
+			name:      "large 13KB prompt on linux claude",
+			claudeBin: "/bin/claude",
+			prompt:    bigPrompt,
+		},
+		{
+			name:      "short prompt on windows claude.cmd",
+			claudeBin: `C:\Users\corner\AppData\Roaming\npm\claude.cmd`,
+			prompt:    "check cell001 status",
+		},
+		{
+			name:      "large 13KB prompt on windows claude.cmd",
+			claudeBin: `C:\Users\corner\AppData\Roaming\npm\claude.cmd`,
+			prompt:    bigPrompt,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bins := defaultFakeBins()
+			bins["claude"] = tc.claudeBin
+			var gotArgs []string
+			var gotStdin string
+			d := fakeDeps(t, bins, func(cmd *exec.Cmd) int {
+				gotArgs = append([]string(nil), cmd.Args...)
+				if cmd.Stdin != nil {
+					b, _ := io.ReadAll(cmd.Stdin)
+					gotStdin = string(b)
+				}
+				_, _ = io.WriteString(cmd.Stdout, "claude-stdin-ok\n")
+				return 0
+			})
+			d.logDir = func() (string, error) { return filepath.Join(t.TempDir(), "logs"), nil }
+			d.newRunID = func() (string, error) { return "feed1234", nil }
+
+			var out, errBuf bytes.Buffer
+			code := runWith([]string{
+				"claude",
+				"--no-loop-prompt",
+				"--keys", "none",
+				"--channel", "metal",
+				"--model", "claude-opus-5-6",
+				"--effort", "medium",
+				"--prompt", tc.prompt,
+			}, &out, &errBuf, d)
+			if code != 0 {
+				t.Fatalf("exit=%d stderr=%s", code, errBuf.String())
+			}
+			if gotStdin != tc.prompt {
+				t.Fatalf("stdin prompt mismatch: got %d bytes, want %d bytes", len(gotStdin), len(tc.prompt))
+			}
+			joined := strings.Join(gotArgs, " ")
+			if len(joined) >= 512 {
+				t.Fatalf("expected compact argv (<512 chars), got %d chars: %q", len(joined), joined[:200])
+			}
+			if gotArgs[len(gotArgs)-1] != "--print" {
+				t.Fatalf("expected argv to end with --print (no prompt token on argv), got %#v", gotArgs)
+			}
+			if strings.TrimSpace(out.String()) != "claude-stdin-ok" {
+				t.Fatalf("unexpected stdout: %q", out.String())
+			}
+		})
+	}
+}
+

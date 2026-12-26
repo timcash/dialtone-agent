@@ -312,6 +312,7 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 	}
 
 	effectivePrompt := *prompt
+	var stdinPrompt string
 	argv := append([]string{cliPath}, spec.pre...)
 	if *model != "" {
 		argv = append(argv, "--model", *model)
@@ -332,14 +333,22 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 			argv = append(argv, "--effort", eff, "--print", effectivePrompt)
 		}
 	case "claude":
+		feedViaStdin := !*streamMode && shouldFeedClaudePromptViaStdin(cliPath, effectivePrompt)
 		if sysPrompt != "" {
-			argv = append(argv, "--system-prompt", sysPrompt)
+			if feedViaStdin && (isWindowsBatchCLI(cliPath) || runtime.GOOS == "windows") && (len(sysPrompt) > 1024 || strings.ContainsAny(sysPrompt, "\r\n")) {
+				effectivePrompt = "System instructions:\n" + sysPrompt + "\n\nTask:\n" + effectivePrompt
+			} else {
+				argv = append(argv, "--system-prompt", sysPrompt)
+			}
 		}
 		if effFlag != "" {
 			argv = append(argv, "--effort", effFlag)
 		}
 		if *streamMode {
 			argv = append(argv, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json")
+		} else if feedViaStdin {
+			argv = append(argv, "--print")
+			stdinPrompt = effectivePrompt
 		} else {
 			argv = append(argv, "--print", effectivePrompt)
 		}
@@ -509,6 +518,8 @@ func runAgent(cli string, args []string, stdout, stderr io.Writer, d deps) int {
 				_, _ = io.WriteString(pw, effectivePrompt+"\n")
 			}
 		}()
+	} else if stdinPrompt != "" {
+		cmd.Stdin = strings.NewReader(stdinPrompt)
 	} else {
 		cmd.Stdin = strings.NewReader("")
 	}
@@ -703,6 +714,21 @@ func runSupervisedExec(cmd *exec.Cmd, tasksDir string, taskRec *TaskRecord, d de
 		return 1
 	}
 	return 0
+}
+
+func isWindowsBatchCLI(cliPath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cliPath))
+	return strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat")
+}
+
+// shouldFeedClaudePromptViaStdin delivers non-stream claude prompts on stdin
+// whenever invoking a Windows/.cmd wrapper (avoiding cmd.exe's 8,191-char limit
+// and batch metacharacter mangling) or when prompts are large/multi-line.
+func shouldFeedClaudePromptViaStdin(cliPath, prompt string) bool {
+	if isWindowsBatchCLI(cliPath) || runtime.GOOS == "windows" {
+		return true
+	}
+	return len(prompt) > 2048 || strings.ContainsAny(prompt, "\r\n")
 }
 
 func parseKeys(raw string) (out []string) {
